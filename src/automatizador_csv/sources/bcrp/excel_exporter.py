@@ -1,0 +1,707 @@
+﻿from __future__ import annotations
+
+from pathlib import Path
+
+from openpyxl import Workbook
+from openpyxl.styles import (
+    Alignment,
+    Border,
+    Font,
+    PatternFill,
+    Side,
+)
+from openpyxl.utils import get_column_letter
+
+from .pipeline import BCRPMonthlyPipelineResult
+from .time_normalizer import BCRPTimeNormalizer
+
+
+class BCRPExcelExporter:
+    """
+    Genera el archivo Excel final del pipeline BCRP.
+
+    Hojas:
+    - ORIGINAL_BCRP
+    - APLANADO
+    - METADATOS
+    - VALIDACION
+    """
+
+    HEADER_FILL = PatternFill(
+        "solid",
+        fgColor="D9EAF7",
+    )
+
+    SUBHEADER_FILL = PatternFill(
+        "solid",
+        fgColor="EAF2F8",
+    )
+
+    HEADER_FONT = Font(
+        bold=True,
+        color="1F1F1F",
+    )
+
+    THIN_BORDER = Border(
+        bottom=Side(
+            style="thin",
+            color="B7B7B7",
+        )
+    )
+
+    @classmethod
+    def export(
+        cls,
+        result: BCRPMonthlyPipelineResult,
+        output_path: str | Path,
+    ) -> Path:
+        output_path = Path(output_path)
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        wb = Workbook()
+
+        ws_original = wb.active
+        ws_original.title = "ORIGINAL_BCRP"
+
+        ws_flat = wb.create_sheet(
+            "APLANADO"
+        )
+
+        ws_meta = wb.create_sheet(
+            "METADATOS"
+        )
+
+        ws_validation = wb.create_sheet(
+            "VALIDACION"
+        )
+
+        cls._write_original(
+            ws_original,
+            result,
+        )
+
+        cls._write_flattened(
+            ws_flat,
+            result,
+        )
+
+        cls._write_metadata(
+            ws_meta,
+            result,
+        )
+
+        cls._write_validation(
+            ws_validation,
+            result,
+        )
+
+        wb.save(output_path)
+
+        return output_path
+
+    @classmethod
+    def _write_original(
+        cls,
+        ws,
+        result: BCRPMonthlyPipelineResult,
+    ) -> None:
+        api = result.api_result
+
+        codes = list(api.requested_codes)
+
+        series_by_code = {
+            series.code: series
+            for series in api.series
+        }
+
+        ws.cell(
+            row=1,
+            column=1,
+            value="Periodo",
+        )
+
+        for column, code in enumerate(
+            codes,
+            start=2,
+        ):
+            ws.cell(
+                row=1,
+                column=column,
+                value=code,
+            )
+
+        ws.cell(
+            row=2,
+            column=1,
+            value="Nombre serie",
+        )
+
+        for column, code in enumerate(
+            codes,
+            start=2,
+        ):
+            ws.cell(
+                row=2,
+                column=column,
+                value=series_by_code[code].name,
+            )
+
+        ordered_periods = sorted(
+            api.periods,
+            key=lambda period: (
+                BCRPTimeNormalizer
+                .normalize_monthly(period.period)
+                .date
+            ),
+        )
+
+        for row_index, period in enumerate(
+            ordered_periods,
+            start=3,
+        ):
+            ws.cell(
+                row=row_index,
+                column=1,
+                value=period.period,
+            )
+
+            for column, code in enumerate(
+                codes,
+                start=2,
+            ):
+                raw = period.values.get(code)
+
+                if raw is None:
+                    value = None
+                else:
+                    try:
+                        value = float(raw)
+                    except ValueError:
+                        value = raw
+
+                ws.cell(
+                    row=row_index,
+                    column=column,
+                    value=value,
+                )
+
+    @staticmethod
+    def _build_measure_column_name(
+        title: str,
+    ) -> str:
+        """
+        Construye el nombre empresarial de la medida.
+
+        Primer patrón validado:
+
+        Tasas de interés de bonos del gobierno peruano
+            ->
+        Tasas_interes
+
+        Otros patrones se validarán con datasets reales
+        antes de generalizarlos.
+        """
+
+        normalized = " ".join(
+            title.split()
+        ).casefold()
+
+        if normalized.startswith(
+            "tasas de interés"
+        ):
+            return "Tasas_interes"
+
+        # No inventamos una regla para otros datasets.
+        # De momento se conserva el título.
+        return title
+
+        cls._style_header_row(
+            ws,
+            row=1,
+        )
+
+        cls._style_subheader_row(
+            ws,
+            row=2,
+        )
+
+        ws.freeze_panes = "B3"
+
+        ws.auto_filter.ref = (
+            f"A2:"
+            f"{get_column_letter(ws.max_column)}"
+            f"{ws.max_row}"
+        )
+
+        ws.column_dimensions["A"].width = 16
+
+        for column in range(
+            2,
+            ws.max_column + 1,
+        ):
+            letter = get_column_letter(
+                column
+            )
+            ws.column_dimensions[
+                letter
+            ].width = 18
+
+        ws.row_dimensions[2].height = 55
+
+        for cell in ws[2]:
+            cell.alignment = Alignment(
+                wrap_text=True,
+                vertical="top",
+            )
+
+    @classmethod
+    def _write_flattened(
+        cls,
+        ws,
+        result: BCRPMonthlyPipelineResult,
+    ) -> None:
+        flattened = result.flattened
+
+        # Título general, tal como aparece en el
+        # procedimiento manual de aplanado.
+        ws.cell(
+            row=1,
+            column=1,
+            value=flattened.title,
+        )
+
+        ws["A1"].font = Font(
+            bold=True,
+        )
+
+        # Para este patrón BCRP:
+        #
+        # "Tasas de interés de bonos del gobierno peruano"
+        #
+        # la columna de medida utilizada en el ejemplo
+        # empresarial es "Tasas_interes".
+        value_column_name = (
+            cls._build_measure_column_name(
+                flattened.title
+            )
+        )
+
+        headers = [
+            "Categoria",
+            "Fecha",
+            "año",
+            "mes",
+            value_column_name,
+        ]
+
+        for column, header in enumerate(
+            headers,
+            start=1,
+        ):
+            ws.cell(
+                row=2,
+                column=column,
+                value=header,
+            )
+
+        ordered_rows = sorted(
+            flattened.rows,
+            key=lambda row: (
+                row.date,
+                row.category.casefold(),
+            ),
+        )
+
+        for row_index, row in enumerate(
+            ordered_rows,
+            start=3,
+        ):
+            ws.cell(
+                row=row_index,
+                column=1,
+                value=row.category,
+            )
+
+            date_cell = ws.cell(
+                row=row_index,
+                column=2,
+                value=row.date,
+            )
+
+            date_cell.number_format = (
+                "yyyy/mm/dd"
+            )
+
+            ws.cell(
+                row=row_index,
+                column=3,
+                value=row.year,
+            )
+
+            ws.cell(
+                row=row_index,
+                column=4,
+                value=row.month,
+            )
+
+            value_cell = ws.cell(
+                row=row_index,
+                column=5,
+                value=(
+                    float(row.value)
+                    if row.value is not None
+                    else None
+                ),
+            )
+
+            value_cell.number_format = (
+                "0.###############"
+            )
+
+        cls._style_header_row(
+            ws,
+            row=2,
+        )
+
+        ws.freeze_panes = "A3"
+
+        if ws.max_row >= 3:
+            ws.auto_filter.ref = (
+                f"A2:E{ws.max_row}"
+            )
+
+        ws.column_dimensions["A"].width = 68
+        ws.column_dimensions["B"].width = 15
+        ws.column_dimensions["C"].width = 10
+        ws.column_dimensions["D"].width = 10
+        ws.column_dimensions["E"].width = 24
+
+        for row in ws.iter_rows(
+            min_row=3,
+            min_col=1,
+            max_col=1,
+        ):
+            row[0].alignment = Alignment(
+                wrap_text=True,
+                vertical="top",
+            )
+
+    @classmethod
+    def _write_metadata(
+        cls,
+        ws,
+        result: BCRPMonthlyPipelineResult,
+    ) -> None:
+        dataset = result.dataset
+
+        general = [
+            ("Fuente", dataset.source),
+            (
+                "Nombre dataset",
+                dataset.dataset_name,
+            ),
+            (
+                "Frecuencia",
+                dataset.frequency,
+            ),
+            (
+                "URL origen",
+                dataset.source_url,
+            ),
+            (
+                "Periodo API inicial",
+                result.start_period,
+            ),
+            (
+                "Periodo API final",
+                result.end_period,
+            ),
+            (
+                "Cantidad de series",
+                dataset.series_count,
+            ),
+            (
+                "Cantidad de lotes API",
+                result.api_result.batch_count,
+            ),
+            (
+                "Cantidad de periodos",
+                result.api_result.period_count,
+            ),
+            (
+                "Filas aplanadas",
+                result.flattened.row_count,
+            ),
+        ]
+
+        ws["A1"] = "METADATOS GENERALES"
+
+        cls._style_header_row(
+            ws,
+            row=1,
+        )
+
+        for index, (
+            key,
+            value,
+        ) in enumerate(
+            general,
+            start=2,
+        ):
+            ws.cell(
+                row=index,
+                column=1,
+                value=key,
+            )
+
+            ws.cell(
+                row=index,
+                column=2,
+                value=value,
+            )
+
+        start_series_row = (
+            len(general) + 4
+        )
+
+        headers = [
+            "Código",
+            "Nombre página",
+            "Inicio disponible",
+            "Fin disponible",
+            "Última actualización",
+            "URL serie",
+        ]
+
+        for column, header in enumerate(
+            headers,
+            start=1,
+        ):
+            ws.cell(
+                row=start_series_row,
+                column=column,
+                value=header,
+            )
+
+        cls._style_header_row(
+            ws,
+            row=start_series_row,
+        )
+
+        for row_index, series in enumerate(
+            dataset.series,
+            start=start_series_row + 1,
+        ):
+            values = [
+                series.code,
+                series.name,
+                series.start_period,
+                series.end_period,
+                series.last_update,
+                series.result_url,
+            ]
+
+            for column, value in enumerate(
+                values,
+                start=1,
+            ):
+                ws.cell(
+                    row=row_index,
+                    column=column,
+                    value=value,
+                )
+
+        widths = {
+            "A": 25,
+            "B": 60,
+            "C": 18,
+            "D": 18,
+            "E": 22,
+            "F": 75,
+        }
+
+        for column, width in widths.items():
+            ws.column_dimensions[
+                column
+            ].width = width
+
+        ws.freeze_panes = (
+            f"A{start_series_row + 1}"
+        )
+
+        for row in ws.iter_rows():
+            for cell in row:
+                cell.alignment = Alignment(
+                    vertical="top",
+                    wrap_text=True,
+                )
+
+    @classmethod
+    def _write_validation(
+        cls,
+        ws,
+        result: BCRPMonthlyPipelineResult,
+    ) -> None:
+        expected_rows = (
+            result.api_result.series_count
+            * result.api_result.period_count
+        )
+
+        missing_values = sum(
+            1
+            for row in result.flattened.rows
+            if row.value is None
+        )
+
+        unique_codes = len(
+            set(
+                result.api_result.requested_codes
+            )
+        )
+
+        checks = [
+            (
+                "Series descubiertas",
+                result.dataset.series_count,
+                result.api_result.series_count,
+                (
+                    "OK"
+                    if result.dataset.series_count
+                    == result.api_result.series_count
+                    else "ERROR"
+                ),
+            ),
+            (
+                "Códigos únicos",
+                result.api_result.series_count,
+                unique_codes,
+                (
+                    "OK"
+                    if unique_codes
+                    == result.api_result.series_count
+                    else "ERROR"
+                ),
+            ),
+            (
+                "Filas esperadas",
+                expected_rows,
+                result.flattened.row_count,
+                (
+                    "OK"
+                    if expected_rows
+                    == result.flattened.row_count
+                    else "ERROR"
+                ),
+            ),
+            (
+                "Valores ausentes",
+                0,
+                missing_values,
+                (
+                    "OK"
+                    if missing_values == 0
+                    else "ADVERTENCIA"
+                ),
+            ),
+        ]
+
+        headers = [
+            "Validación",
+            "Esperado",
+            "Obtenido",
+            "Estado",
+        ]
+
+        for column, header in enumerate(
+            headers,
+            start=1,
+        ):
+            ws.cell(
+                row=1,
+                column=column,
+                value=header,
+            )
+
+        cls._style_header_row(
+            ws,
+            row=1,
+        )
+
+        for row_index, values in enumerate(
+            checks,
+            start=2,
+        ):
+            for column, value in enumerate(
+                values,
+                start=1,
+            ):
+                ws.cell(
+                    row=row_index,
+                    column=column,
+                    value=value,
+                )
+
+        error_exists = any(
+            status == "ERROR"
+            for _, _, _, status in checks
+        )
+
+        ws.cell(
+            row=len(checks) + 3,
+            column=1,
+            value="ESTADO GLOBAL",
+        )
+
+        ws.cell(
+            row=len(checks) + 3,
+            column=2,
+            value=(
+                "ERROR"
+                if error_exists
+                else "OK"
+            ),
+        )
+
+        ws.column_dimensions["A"].width = 28
+        ws.column_dimensions["B"].width = 18
+        ws.column_dimensions["C"].width = 18
+        ws.column_dimensions["D"].width = 18
+
+    @classmethod
+    def _style_header_row(
+        cls,
+        ws,
+        row: int,
+    ) -> None:
+        for cell in ws[row]:
+            if cell.value is None:
+                continue
+
+            cell.fill = cls.HEADER_FILL
+            cell.font = cls.HEADER_FONT
+            cell.border = cls.THIN_BORDER
+            cell.alignment = Alignment(
+                horizontal="center",
+                vertical="center",
+                wrap_text=True,
+            )
+
+    @classmethod
+    def _style_subheader_row(
+        cls,
+        ws,
+        row: int,
+    ) -> None:
+        for cell in ws[row]:
+            if cell.value is None:
+                continue
+
+            cell.fill = cls.SUBHEADER_FILL
+            cell.font = Font(
+                bold=True,
+            )
+            cell.border = cls.THIN_BORDER
