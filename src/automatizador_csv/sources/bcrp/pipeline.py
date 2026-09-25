@@ -29,7 +29,8 @@ class BCRPMonthlyPipeline:
 
     URL
       -> descubrimiento
-      -> resolución automática del rango
+      -> resolución del rango disponible
+      -> validación del rango solicitado
       -> API
       -> batching
       -> consolidación
@@ -41,18 +42,147 @@ class BCRPMonthlyPipeline:
         self.api = BCRPApiClient()
 
     @staticmethod
+    def _parse_api_period(
+        period: str,
+    ) -> tuple[int, int]:
+        """
+        Convierte un periodo YYYY-M a una tupla
+        comparable:
+
+        2024-3 -> (2024, 3)
+        """
+
+        try:
+            year_text, month_text = period.split(
+                "-",
+                maxsplit=1,
+            )
+
+            year = int(year_text)
+            month = int(month_text)
+
+        except (
+            ValueError,
+            AttributeError,
+        ) as exc:
+            raise BCRPError(
+                f"Periodo inválido: {period}. "
+                "El formato esperado es YYYY-M."
+            ) from exc
+
+        if year < 1:
+            raise BCRPError(
+                f"Año inválido: {period}."
+            )
+
+        if month < 1 or month > 12:
+            raise BCRPError(
+                f"Mes inválido: {period}. "
+                "El mes debe estar entre 1 y 12."
+            )
+
+        return year, month
+
+    @classmethod
+    def _validate_requested_range(
+        cls,
+        *,
+        start_period: str,
+        end_period: str,
+        available_start: str,
+        available_end: str,
+    ) -> None:
+        """
+        Valida que el rango solicitado por el usuario
+        exista dentro del rango global disponible
+        del recurso.
+        """
+
+        requested_start = (
+            cls._parse_api_period(
+                start_period
+            )
+        )
+
+        requested_end = (
+            cls._parse_api_period(
+                end_period
+            )
+        )
+
+        minimum = (
+            cls._parse_api_period(
+                available_start
+            )
+        )
+
+        maximum = (
+            cls._parse_api_period(
+                available_end
+            )
+        )
+
+        if requested_start > requested_end:
+            raise BCRPError(
+                "El periodo inicial no puede "
+                "ser posterior al periodo final."
+            )
+
+        if requested_start < minimum:
+            raise BCRPError(
+                "El periodo inicial "
+                f"{start_period} está fuera "
+                "del rango disponible. "
+                "Este recurso comienza en "
+                f"{available_start}."
+            )
+
+        if requested_start > maximum:
+            raise BCRPError(
+                "El periodo inicial "
+                f"{start_period} está fuera "
+                "del rango disponible. "
+                "Este recurso termina en "
+                f"{available_end}."
+            )
+
+        if requested_end < minimum:
+            raise BCRPError(
+                "El periodo final "
+                f"{end_period} está fuera "
+                "del rango disponible. "
+                "Este recurso comienza en "
+                f"{available_start}."
+            )
+
+        if requested_end > maximum:
+            raise BCRPError(
+                "El periodo final "
+                f"{end_period} está fuera "
+                "del rango disponible. "
+                "Este recurso termina en "
+                f"{available_end}."
+            )
+
+    @staticmethod
     def resolve_full_range(
         dataset: BCRPDataset,
     ) -> tuple[str, str]:
         """
-        Calcula el rango global del dataset utilizando:
+        Calcula el rango global disponible
+        del dataset.
 
-        inicio = período inicial más antiguo
-        fin    = período final más reciente
+        inicio:
+            periodo inicial más antiguo
+            entre todas las series.
 
-        Devuelve el formato requerido por la API:
+        fin:
+            periodo final más reciente
+            entre todas las series.
 
-        YYYY-M
+        Devuelve:
+
+            YYYY-M, YYYY-M
         """
 
         if not dataset.series:
@@ -62,8 +192,9 @@ class BCRPMonthlyPipeline:
 
         if dataset.frequency != "mensual":
             raise BCRPError(
-                "La resolución automática implementada "
-                "actualmente corresponde a datasets mensuales."
+                "La resolución automática "
+                "implementada actualmente "
+                "corresponde a datasets mensuales."
             )
 
         starts = [
@@ -91,11 +222,13 @@ class BCRPMonthlyPipeline:
         )
 
         start_period = (
-            f"{earliest.year}-{earliest.month}"
+            f"{earliest.year}-"
+            f"{earliest.month}"
         )
 
         end_period = (
-            f"{latest.year}-{latest.month}"
+            f"{latest.year}-"
+            f"{latest.month}"
         )
 
         return start_period, end_period
@@ -106,29 +239,68 @@ class BCRPMonthlyPipeline:
         start_period: str | None = None,
         end_period: str | None = None,
     ) -> BCRPMonthlyPipelineResult:
-        dataset = await self.analyzer.analyze(url)
+        """
+        Ejecuta el pipeline mensual completo.
+
+        Modos permitidos:
+
+        1. Sin fechas:
+           usa automáticamente todo el rango
+           disponible.
+
+        2. Con fecha inicial y final:
+           valida que ambas estén dentro del
+           rango disponible y procesa solamente
+           ese intervalo.
+        """
+
+        dataset = await self.analyzer.analyze(
+            url
+        )
 
         if dataset.frequency != "mensual":
             raise BCRPError(
                 "Esta primera versión del pipeline "
-                "solamente procesa datasets mensuales."
+                "solamente procesa datasets "
+                "mensuales."
             )
 
+        (
+            available_start,
+            available_end,
+        ) = self.resolve_full_range(
+            dataset
+        )
+
+        # MODO 1:
+        # El usuario no envió fechas.
+        # Se procesa todo el rango disponible.
         if (
             start_period is None
             and end_period is None
         ):
-            (
-                start_period,
-                end_period,
-            ) = self.resolve_full_range(dataset)
+            start_period = available_start
+            end_period = available_end
 
+        # No permitimos enviar solamente una fecha.
         elif (
             start_period is None
             or end_period is None
         ):
             raise BCRPError(
-                "Debe indicar ambos períodos o ninguno."
+                "Debe indicar ambos períodos "
+                "o dejar ambos vacíos."
+            )
+
+        # MODO 2:
+        # El usuario eligió un rango.
+        # Debemos comprobar que sea válido.
+        else:
+            self._validate_requested_range(
+                start_period=start_period,
+                end_period=end_period,
+                available_start=available_start,
+                available_end=available_end,
             )
 
         codes = [

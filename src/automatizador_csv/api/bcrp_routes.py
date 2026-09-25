@@ -1,0 +1,262 @@
+﻿from __future__ import annotations
+
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+
+from automatizador_csv.sources.bcrp.analyzer import (
+    BCRPAnalyzer,
+)
+from automatizador_csv.sources.bcrp.exceptions import (
+    BCRPError,
+)
+from automatizador_csv.sources.bcrp.excel_exporter import (
+    BCRPExcelExporter,
+)
+from automatizador_csv.sources.bcrp.pipeline import (
+    BCRPMonthlyPipeline,
+)
+
+from .schemas import (
+    BCRPAnalyzeRequest,
+    BCRPProcessRequest,
+)
+
+
+router = APIRouter(
+    prefix="/api/bcrp",
+    tags=["BCRP"],
+)
+
+
+OUTPUT_DIRECTORY = Path("output/web")
+
+# MVP:
+# registro temporal en memoria de archivos generados.
+GENERATED_FILES: dict[str, Path] = {}
+
+
+@router.post("/analyze")
+async def analyze_bcrp(
+    request: BCRPAnalyzeRequest,
+):
+    """
+    Analiza una URL BCRP sin descargar todavía
+    todo el dataset ni generar Excel.
+    """
+
+    analyzer = BCRPAnalyzer()
+
+    try:
+        dataset = await analyzer.analyze(
+            request.url
+        )
+
+        if dataset.frequency == "mensual":
+            start_period, end_period = (
+                BCRPMonthlyPipeline.resolve_full_range(
+                    dataset
+                )
+            )
+        else:
+            start_period = None
+            end_period = None
+
+    except BCRPError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "source": dataset.source,
+        "dataset_name": dataset.dataset_name,
+        "frequency": dataset.frequency,
+        "series_count": dataset.series_count,
+        "source_url": dataset.source_url,
+        "available_range": {
+            "start": start_period,
+            "end": end_period,
+        },
+        "series": [
+            {
+                "code": series.code,
+                "name": series.name,
+                "start_period": (
+                    series.start_period
+                ),
+                "end_period": (
+                    series.end_period
+                ),
+                "last_update": (
+                    series.last_update
+                ),
+            }
+            for series in dataset.series
+        ],
+    }
+
+
+@router.post("/process")
+async def process_bcrp(
+    request: BCRPProcessRequest,
+):
+    """
+    Ejecuta el pipeline mensual completo:
+
+    URL
+      -> análisis
+      -> API BCRP
+      -> batching
+      -> consolidación
+      -> aplanado
+      -> validación
+      -> Excel
+    """
+
+    pipeline = BCRPMonthlyPipeline()
+
+    try:
+        result = await pipeline.process(
+            url=request.url,
+            start_period=request.start_period,
+            end_period=request.end_period,
+        )
+
+    except BCRPError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
+
+    OUTPUT_DIRECTORY.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    file_id = uuid4().hex
+
+    output_path = (
+        OUTPUT_DIRECTORY
+        / f"bcrp_{file_id}.xlsx"
+    )
+
+    try:
+        BCRPExcelExporter.export(
+            result=result,
+            output_path=output_path,
+        )
+
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "No fue posible generar "
+                "el archivo Excel."
+            ),
+        ) from exc
+
+    GENERATED_FILES[file_id] = output_path
+
+    missing_values = sum(
+        1
+        for row in result.flattened.rows
+        if row.value is None
+    )
+
+    expected_rows = (
+        result.api_result.series_count
+        * result.api_result.period_count
+    )
+
+    validation_status = (
+        "OK"
+        if expected_rows
+        == result.flattened.row_count
+        else "ERROR"
+    )
+
+    return {
+        "status": "completed",
+        "source": result.dataset.source,
+        "dataset_name": (
+            result.dataset.dataset_name
+        ),
+        "frequency": (
+            result.dataset.frequency
+        ),
+        "series_count": (
+            result.dataset.series_count
+        ),
+        "batch_count": (
+            result.api_result.batch_count
+        ),
+        "period_count": (
+            result.api_result.period_count
+        ),
+        "flattened_rows": (
+            result.flattened.row_count
+        ),
+        "range": {
+            "start": result.start_period,
+            "end": result.end_period,
+        },
+        "validation": {
+            "expected_rows": expected_rows,
+            "obtained_rows": (
+                result.flattened.row_count
+            ),
+            "missing_values": (
+                missing_values
+            ),
+            "status": validation_status,
+        },
+        "file": {
+            "id": file_id,
+            "download_url": (
+                f"/api/bcrp/files/{file_id}"
+            ),
+        },
+    }
+
+
+@router.get("/files/{file_id}")
+async def download_bcrp_file(
+    file_id: str,
+):
+    """
+    Descarga un Excel generado durante
+    la ejecución actual del servidor.
+    """
+
+    path = GENERATED_FILES.get(file_id)
+
+    if path is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Archivo no encontrado.",
+        )
+
+    if not path.exists():
+        GENERATED_FILES.pop(
+            file_id,
+            None,
+        )
+
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "El archivo ya no está disponible."
+            ),
+        )
+
+    return FileResponse(
+        path=path,
+        filename="resultado_bcrp.xlsx",
+        media_type=(
+            "application/vnd.openxmlformats-"
+            "officedocument.spreadsheetml.sheet"
+        ),
+    )
