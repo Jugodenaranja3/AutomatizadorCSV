@@ -3,6 +3,10 @@
 from pathlib import Path
 from uuid import uuid4
 
+from automatizador_csv.sources.bcrp.time_normalizer import (
+    BCRPTimeNormalizer,
+)
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
@@ -90,6 +94,18 @@ async def analyze_bcrp(
                 "end_period": (
                     series.end_period
                 ),
+                "api_start_period": (
+                    BCRPTimeNormalizer
+                    .to_api_period(
+                        series.start_period
+                    )
+                ),
+                "api_end_period": (
+                    BCRPTimeNormalizer
+                    .to_api_period(
+                        series.end_period
+                    )
+                ),
                 "last_update": (
                     series.last_update
                 ),
@@ -123,6 +139,7 @@ async def process_bcrp(
             url=request.url,
             start_period=request.start_period,
             end_period=request.end_period,
+            series_codes=request.series_codes,
         )
 
     except BCRPError as exc:
@@ -188,7 +205,10 @@ async def process_bcrp(
             result.dataset.frequency
         ),
         "series_count": (
-            result.dataset.series_count
+            result.api_result.series_count
+        ),
+        "selected_series_codes": (
+            result.api_result.requested_codes
         ),
         "batch_count": (
             result.api_result.batch_count

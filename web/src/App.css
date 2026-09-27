@@ -183,7 +183,7 @@
 
 .input-row button:disabled,
 .process-button:disabled {
-  cursor: wait;
+  cursor: not-allowed;
   opacity: 0.65;
 }
 
@@ -256,7 +256,8 @@
 .summary-card span,
 .result-grid span,
 .validation-box span,
-.download-row span {
+.download-row span,
+.selection-summary span {
   display: block;
   margin-bottom: 8px;
   color: #94a3b8;
@@ -313,6 +314,44 @@
   font-weight: 700;
 }
 
+.series-selection-bar {
+  padding: 13px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.series-selection-bar strong {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.select-all {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.select-all input,
+.checkbox-column input {
+  width: 16px;
+  height: 16px;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.checkbox-column {
+  width: 105px;
+  text-align: center;
+}
+
 .table-wrapper {
   overflow-x: auto;
 }
@@ -343,6 +382,11 @@ td {
   font-size: 13px;
 }
 
+th.checkbox-column,
+td.checkbox-column {
+  text-align: center;
+}
+
 td code {
   color: #1d4ed8;
   font-family:
@@ -361,6 +405,26 @@ tbody tr:last-child td {
 
 .process-heading {
   margin-bottom: 22px;
+}
+
+.selection-summary {
+  margin-bottom: 18px;
+  display: grid;
+  grid-template-columns:
+    repeat(2, 1fr);
+  gap: 12px;
+}
+
+.selection-summary > div {
+  padding: 16px 18px;
+  border: 1px solid #dbe3ee;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.selection-summary strong {
+  color: #26334a;
+  font-size: 17px;
 }
 
 .range-options {
@@ -445,6 +509,11 @@ tbody tr:last-child td {
   font: inherit;
 }
 
+.date-grid input:disabled {
+  cursor: not-allowed;
+  background: #e2e8f0;
+}
+
 .date-arrow {
   padding-bottom: 11px;
   color: #94a3b8;
@@ -471,13 +540,14 @@ tbody tr:last-child td {
 }
 
 .process-actions span {
+  max-width: 600px;
   margin-top: 4px;
   color: #94a3b8;
   font-size: 12px;
 }
 
 .process-button {
-  min-width: 175px;
+  min-width: 185px;
   height: 48px;
   padding: 0 20px;
 }
@@ -699,7 +769,8 @@ tbody tr:last-child td {
 
   .input-row,
   .process-actions,
-  .download-row {
+  .download-row,
+  .series-selection-bar {
     flex-direction: column;
     align-items: stretch;
   }
@@ -713,7 +784,8 @@ tbody tr:last-child td {
   .summary-grid,
   .result-grid,
   .range-options,
-  .validation-box {
+  .validation-box,
+  .selection-summary {
     grid-template-columns: 1fr;
   }
 

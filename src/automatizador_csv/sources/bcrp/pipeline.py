@@ -10,6 +10,7 @@ from .models import (
     BCRPApiResult,
     BCRPDataset,
     BCRPFlattenedDataset,
+    BCRPSeries,
 )
 from .time_normalizer import BCRPTimeNormalizer
 
@@ -29,6 +30,7 @@ class BCRPMonthlyPipeline:
 
     URL
       -> descubrimiento
+      -> selección de series
       -> resolución del rango disponible
       -> validación del rango solicitado
       -> API
@@ -47,7 +49,9 @@ class BCRPMonthlyPipeline:
     ) -> tuple[int, int]:
         """
         Convierte un periodo YYYY-M a una tupla
-        comparable:
+        comparable.
+
+        Ejemplo:
 
         2024-3 -> (2024, 3)
         """
@@ -83,6 +87,68 @@ class BCRPMonthlyPipeline:
 
         return year, month
 
+    @staticmethod
+    def _select_series(
+        dataset: BCRPDataset,
+        series_codes: list[str] | None,
+    ) -> list[BCRPSeries]:
+        """
+        Resuelve las series que realmente serán
+        procesadas.
+
+        series_codes=None:
+            procesa todas las series.
+
+        series_codes=[...]:
+            procesa únicamente las seleccionadas.
+        """
+
+        if series_codes is None:
+            return list(dataset.series)
+
+        cleaned_codes = [
+            code.strip()
+            for code in series_codes
+            if code.strip()
+        ]
+
+        if not cleaned_codes:
+            raise BCRPError(
+                "Debe seleccionar al menos "
+                "una serie."
+            )
+
+        if len(cleaned_codes) != len(
+            set(cleaned_codes)
+        ):
+            raise BCRPError(
+                "La selección contiene "
+                "códigos de serie duplicados."
+            )
+
+        available_by_code = {
+            series.code: series
+            for series in dataset.series
+        }
+
+        unknown_codes = [
+            code
+            for code in cleaned_codes
+            if code not in available_by_code
+        ]
+
+        if unknown_codes:
+            raise BCRPError(
+                "Las siguientes series no "
+                "pertenecen al recurso: "
+                + ", ".join(unknown_codes)
+            )
+
+        return [
+            available_by_code[code]
+            for code in cleaned_codes
+        ]
+
     @classmethod
     def _validate_requested_range(
         cls,
@@ -92,12 +158,6 @@ class BCRPMonthlyPipeline:
         available_start: str,
         available_end: str,
     ) -> None:
-        """
-        Valida que el rango solicitado por el usuario
-        exista dentro del rango global disponible
-        del recurso.
-        """
-
         requested_start = (
             cls._parse_api_period(
                 start_period
@@ -110,16 +170,12 @@ class BCRPMonthlyPipeline:
             )
         )
 
-        minimum = (
-            cls._parse_api_period(
-                available_start
-            )
+        minimum = cls._parse_api_period(
+            available_start
         )
 
-        maximum = (
-            cls._parse_api_period(
-                available_end
-            )
+        maximum = cls._parse_api_period(
+            available_end
         )
 
         if requested_start > requested_end:
@@ -169,20 +225,12 @@ class BCRPMonthlyPipeline:
         dataset: BCRPDataset,
     ) -> tuple[str, str]:
         """
-        Calcula el rango global disponible
-        del dataset.
+        Calcula el rango global de las series
+        contenidas en el dataset recibido.
 
-        inicio:
-            periodo inicial más antiguo
-            entre todas las series.
-
-        fin:
-            periodo final más reciente
-            entre todas las series.
-
-        Devuelve:
-
-            YYYY-M, YYYY-M
+        Esto es importante porque el dataset
+        puede contener TODAS las series o
+        solamente las seleccionadas.
         """
 
         if not dataset.series:
@@ -194,7 +242,8 @@ class BCRPMonthlyPipeline:
             raise BCRPError(
                 "La resolución automática "
                 "implementada actualmente "
-                "corresponde a datasets mensuales."
+                "corresponde a datasets "
+                "mensuales."
             )
 
         starts = [
@@ -238,32 +287,55 @@ class BCRPMonthlyPipeline:
         url: str,
         start_period: str | None = None,
         end_period: str | None = None,
+        series_codes: list[str] | None = None,
     ) -> BCRPMonthlyPipelineResult:
         """
         Ejecuta el pipeline mensual completo.
 
-        Modos permitidos:
+        Permite:
 
-        1. Sin fechas:
-           usa automáticamente todo el rango
-           disponible.
-
-        2. Con fecha inicial y final:
-           valida que ambas estén dentro del
-           rango disponible y procesa solamente
-           ese intervalo.
+        - todas las series;
+        - un subconjunto de series;
+        - rango automático;
+        - rango personalizado.
         """
 
-        dataset = await self.analyzer.analyze(
-            url
+        original_dataset = (
+            await self.analyzer.analyze(
+                url
+            )
         )
 
-        if dataset.frequency != "mensual":
+        if (
+            original_dataset.frequency
+            != "mensual"
+        ):
             raise BCRPError(
-                "Esta primera versión del pipeline "
-                "solamente procesa datasets "
-                "mensuales."
+                "Esta primera versión del "
+                "pipeline solamente procesa "
+                "datasets mensuales."
             )
+
+        selected_series = (
+            self._select_series(
+                dataset=original_dataset,
+                series_codes=series_codes,
+            )
+        )
+
+        # A partir de este punto el pipeline
+        # trabaja únicamente con las series
+        # seleccionadas.
+        dataset = (
+            original_dataset.model_copy(
+                update={
+                    "series": selected_series,
+                    "series_count": len(
+                        selected_series
+                    ),
+                }
+            )
+        )
 
         (
             available_start,
@@ -272,9 +344,9 @@ class BCRPMonthlyPipeline:
             dataset
         )
 
-        # MODO 1:
-        # El usuario no envió fechas.
-        # Se procesa todo el rango disponible.
+        # Sin fechas:
+        # usar el rango completo de las series
+        # seleccionadas.
         if (
             start_period is None
             and end_period is None
@@ -282,7 +354,6 @@ class BCRPMonthlyPipeline:
             start_period = available_start
             end_period = available_end
 
-        # No permitimos enviar solamente una fecha.
         elif (
             start_period is None
             or end_period is None
@@ -292,9 +363,6 @@ class BCRPMonthlyPipeline:
                 "o dejar ambos vacíos."
             )
 
-        # MODO 2:
-        # El usuario eligió un rango.
-        # Debemos comprobar que sea válido.
         else:
             self._validate_requested_range(
                 start_period=start_period,
