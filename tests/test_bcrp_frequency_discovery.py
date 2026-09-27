@@ -275,3 +275,100 @@ def test_unknown_frequency_is_rejected():
                 html="<html></html>",
             )
         )
+
+ALL_NATIVE_FREQUENCIES_HTML = """
+<html>
+    <body>
+        <a
+            href="/estadisticas/series/diarias/recurso"
+        >
+            DIARIAS
+        </a>
+
+        <a
+            href="/estadisticas/series/semanales/recurso"
+        >
+            SEMANALES
+        </a>
+
+        <a
+            href="/estadisticas/series/mensuales/recurso"
+        >
+            MENSUALES
+        </a>
+
+        <a
+            href="/estadisticas/series/trimestrales/recurso"
+        >
+            TRIMESTRALES
+        </a>
+
+        <a
+            href="/estadisticas/series/anuales/recurso"
+        >
+            ANUALES
+        </a>
+    </body>
+</html>
+"""
+
+
+def test_discovers_all_supported_native_frequencies():
+    result = (
+        BCRPFrequencyDiscovery
+        .parse_html(
+            source_url=(
+                "https://"
+                "estadisticas.bcrp.gob.pe/"
+                "estadisticas/series/"
+                "diarias/recurso"
+            ),
+            html=(
+                ALL_NATIVE_FREQUENCIES_HTML
+            ),
+        )
+    )
+
+    assert (
+        result.current_frequency
+        == "diaria"
+    )
+
+    assert [
+        item.key
+        for item
+        in result.frequencies
+    ] == [
+        "diaria",
+        "mensual",
+        "trimestral",
+        "anual",
+    ]
+
+
+def test_weekly_navigation_is_not_treated_as_supported_frequency():
+    result = (
+        BCRPFrequencyDiscovery
+        .parse_html(
+            source_url=(
+                "https://"
+                "estadisticas.bcrp.gob.pe/"
+                "estadisticas/series/"
+                "mensuales/recurso"
+            ),
+            html=(
+                ALL_NATIVE_FREQUENCIES_HTML
+            ),
+        )
+    )
+
+    keys = [
+        item.key
+        for item
+        in result.frequencies
+    ]
+
+    assert (
+        "semanal"
+        not in keys
+    )

@@ -408,3 +408,116 @@ def test_category_count_falls_back_to_dataset_sum():
         result.category_series_count
         == 25
     )
+
+
+def test_discovers_daily_dataset():
+    html = """
+    <html>
+        <body>
+            <h1>
+                Tipo de cambio
+                (12 series)
+            </h1>
+
+            <h2>
+                <a
+                    href="/estadisticas/series/diarias/tipo-de-cambio"
+                >
+                    Tipo de cambio
+                    - (12 series)
+                </a>
+            </h2>
+        </body>
+    </html>
+    """
+
+    result = (
+        BCRPDatasetDiscovery
+        .parse_html(
+            source_url=(
+                "https://"
+                "estadisticas.bcrp.gob.pe/"
+                "estadisticas/series/"
+                "diarias/tipo-de-cambio"
+            ),
+            html=html,
+        )
+    )
+
+    assert (
+        result.frequency
+        == "diaria"
+    )
+
+    assert (
+        result.dataset_count
+        == 1
+    )
+
+    assert (
+        result.datasets[0]
+        .series_count
+        == 12
+    )
+
+    assert (
+        result.datasets[0].url
+        == (
+            "https://"
+            "estadisticas.bcrp.gob.pe/"
+            "estadisticas/series/"
+            "diarias/tipo-de-cambio"
+        )
+    )
+
+
+def test_discovers_quarterly_dataset():
+    html = """
+    <html>
+        <body>
+            <h1>
+                Producto bruto interno
+                (11 series)
+            </h1>
+
+            <h2>
+                <a
+                    href="/estadisticas/series/trimestrales/pbi-variacion"
+                >
+                    Producto bruto interno
+                    (variación porcentual interanual)
+                    - (11 series)
+                </a>
+            </h2>
+        </body>
+    </html>
+    """
+
+    result = (
+        BCRPDatasetDiscovery
+        .parse_html(
+            source_url=(
+                "https://"
+                "estadisticas.bcrp.gob.pe/"
+                "estadisticas/series/"
+                "trimestrales/pbi-variacion"
+            ),
+            html=html,
+        )
+    )
+
+    assert (
+        result.frequency
+        == "trimestral"
+    )
+
+    assert (
+        result.dataset_count
+        == 1
+    )
+
+    assert (
+        result.datasets[0]
+        .series_count
+        == 11
+    )

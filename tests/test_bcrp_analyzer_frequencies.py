@@ -358,3 +358,190 @@ def test_analyzer_does_not_mix_nested_series_rows():
         "IPC Alimentos y Energía "
         "- Energía - Combustibles"
     )
+
+DAILY_HTML = """
+<html>
+    <body>
+        <h1>
+            Series Diarias (1 series)
+        </h1>
+
+        <h2>
+            Tipo de cambio
+            - (1 series)
+        </h2>
+
+        <table>
+            <tbody>
+                <tr>
+                    <td></td>
+
+                    <td>
+                        <a
+                            href="/estadisticas/series/diarias/resultados/PD04637PD/html"
+                        >
+                            PD04637PD
+                        </a>
+                    </td>
+
+                    <td>
+                        <a
+                            href="/estadisticas/series/diarias/resultados/PD04637PD/html"
+                        >
+                            TC Interbancario
+                            (S/ por US$) - Compra
+                        </a>
+                    </td>
+
+                    <td>02-01-1997</td>
+                    <td>24-09-2026</td>
+                    <td>25-09-2026</td>
+                </tr>
+            </tbody>
+        </table>
+    </body>
+</html>
+"""
+
+
+QUARTERLY_HTML = """
+<html>
+    <body>
+        <h1>
+            Series Trimestrales
+            (1 series)
+        </h1>
+
+        <h2>
+            Producto bruto interno
+            (variación porcentual interanual)
+            - (1 series)
+        </h2>
+
+        <table>
+            <tbody>
+                <tr>
+                    <td></td>
+
+                    <td>
+                        <a
+                            href="/estadisticas/series/trimestrales/resultados/PN02499AQ/html"
+                        >
+                            PN02499AQ
+                        </a>
+                    </td>
+
+                    <td>
+                        <a
+                            href="/estadisticas/series/trimestrales/resultados/PN02499AQ/html"
+                        >
+                            Agropecuario
+                        </a>
+                    </td>
+
+                    <td>T1-1981</td>
+                    <td>T2-2026</td>
+                    <td>20-08-2026</td>
+                </tr>
+            </tbody>
+        </table>
+    </body>
+</html>
+"""
+
+
+def test_analyzer_accepts_daily_periods():
+    dataset = (
+        BCRPAnalyzer.parse_html(
+            source_url=(
+                "https://"
+                "estadisticas.bcrp.gob.pe/"
+                "estadisticas/series/"
+                "diarias/tipo-de-cambio"
+            ),
+            html=DAILY_HTML,
+        )
+    )
+
+    assert (
+        dataset.frequency
+        == "diaria"
+    )
+
+    assert (
+        dataset.dataset_name
+        == "Tipo de cambio"
+    )
+
+    assert (
+        dataset.series_count
+        == 1
+    )
+
+    assert (
+        dataset.series[0].code
+        == "PD04637PD"
+    )
+
+    assert (
+        dataset.series[0]
+        .start_period
+        == "02-01-1997"
+    )
+
+    assert (
+        dataset.series[0]
+        .end_period
+        == "24-09-2026"
+    )
+
+
+def test_analyzer_accepts_quarterly_periods():
+    dataset = (
+        BCRPAnalyzer.parse_html(
+            source_url=(
+                "https://"
+                "estadisticas.bcrp.gob.pe/"
+                "estadisticas/series/"
+                "trimestrales/"
+                "producto-bruto-interno-"
+                "variaciones-porcentuales"
+            ),
+            html=QUARTERLY_HTML,
+        )
+    )
+
+    assert (
+        dataset.frequency
+        == "trimestral"
+    )
+
+    assert (
+        dataset.dataset_name
+        == (
+            "Producto bruto interno "
+            "(variación porcentual interanual)"
+        )
+    )
+
+    assert (
+        dataset.series_count
+        == 1
+    )
+
+    assert (
+        dataset.series[0].code
+        == "PN02499AQ"
+    )
+
+    assert (
+        dataset.series[0]
+        .start_period
+        == "T1-1981"
+    )
+
+    assert (
+        dataset.series[0]
+        .end_period
+        == "T2-2026"
+    )
