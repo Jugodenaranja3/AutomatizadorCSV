@@ -1,5 +1,10 @@
-﻿import re
-from urllib.parse import urljoin, urlparse
+﻿from __future__ import annotations
+
+import re
+from urllib.parse import (
+    urljoin,
+    urlparse,
+)
 
 import httpx
 from bs4 import BeautifulSoup
@@ -9,19 +14,52 @@ from .exceptions import (
     BCRPRequestError,
     InvalidBCRPUrlError,
 )
-from .models import BCRPDataset, BCRPSeries
+from .models import (
+    BCRPDataset,
+    BCRPSeries,
+)
 
 
 class BCRPAnalyzer:
     """
-    Analiza páginas generales de BCRPData y descubre las series
-    estadísticas disponibles en ellas.
+    Analiza páginas de series de BCRPData.
 
-    Este componente NO descarga todavía los valores estadísticos.
-    Su única responsabilidad en el BATCH 1 es descubrir metadatos.
+    Responsabilidad:
+
+    - validar URL;
+    - detectar frecuencia;
+    - detectar nombre del dataset;
+    - descubrir códigos;
+    - descubrir nombres;
+    - conservar periodos originales;
+    - conservar última actualización;
+    - conservar URL individual.
+
+    IMPORTANTE:
+
+    Este analizador NO interpreta los periodos.
+
+    Ejemplos válidos que simplemente conserva:
+
+        mensual:
+            May-2005
+            Ago-2026
+
+        anual:
+            1926
+            2025
+
+        trimestral:
+            formato que entregue BCRP
+
+    La interpretación temporal corresponde
+    posteriormente al pipeline específico
+    de cada frecuencia.
     """
 
-    HOST = "estadisticas.bcrp.gob.pe"
+    BASE_HOST = (
+        "estadisticas.bcrp.gob.pe"
+    )
 
     FREQUENCY_MAP = {
         "diarias": "diaria",
@@ -31,314 +69,700 @@ class BCRPAnalyzer:
         "anuales": "anual",
     }
 
-    MONTH_PATTERN = (
-        r"(?:Ene|Feb|Mar|Abr|May|Jun|Jul|Ago|Sep|Oct|Nov|Dic)"
-    )
-
-    PERIOD_PATTERN = rf"{MONTH_PATTERN}-\d{{4}}"
-
     SERIES_CODE_PATTERN = re.compile(
-        r"\b[A-Z]{2,4}\d{4,8}[A-Z]{1,4}\b"
+        r"\b[A-Z]{2}\d{5}[A-Z]{2}\b"
     )
 
-    ROW_PATTERN = re.compile(
-        rf"(?P<code>[A-Z]{{2,4}}\d{{4,8}}[A-Z]{{1,4}})"
-        rf"\s+"
-        rf"(?P<name>.+?)"
-        rf"\s+"
-        rf"(?P<start>{PERIOD_PATTERN})"
-        rf"\s+"
-        rf"(?P<end>{PERIOD_PATTERN})"
-        rf"\s+"
-        rf"(?P<updated>\d{{2}}-\d{{2}}-\d{{4}})"
-        rf"\s*$",
-        re.IGNORECASE,
+    DATASET_HEADING_PATTERN = re.compile(
+        r"^(?P<name>.+?)"
+        r"\s*-\s*"
+        r"\((?P<count>\d+)\s+series?\)"
+        r"\s*$",
+        flags=re.IGNORECASE,
     )
 
-    def __init__(self, timeout_seconds: float = 30.0) -> None:
-        self.timeout_seconds = timeout_seconds
+    GENERIC_HEADING_PATTERN = re.compile(
+        r"^Series\s+"
+        r"(Diarias|Semanales|Mensuales|"
+        r"Trimestrales|Anuales)"
+        r"\s*\(\d+\s+series?\)"
+        r"\s*$",
+        flags=re.IGNORECASE,
+    )
 
-    async def analyze(self, url: str) -> BCRPDataset:
-        """
-        Descarga y analiza una página general de series BCRP.
-        """
+    UPDATE_DATE_PATTERN = re.compile(
+        r"^\d{2}-\d{2}-\d{4}$"
+    )
 
-        self.validate_url(url)
+    def __init__(
+        self,
+        timeout: float = 30.0,
+    ) -> None:
+        self.timeout = timeout
 
-        try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout_seconds,
-                follow_redirects=True,
-                headers={
-                    "User-Agent": (
-                        "Mozilla/5.0 "
-                        "(compatible; AutomatizadorCSV/0.1; "
-                        "+BCRPData research client)"
-                    )
-                },
-            ) as client:
-                response = await client.get(url)
-                response.raise_for_status()
-
-        except httpx.HTTPError as exc:
-            raise BCRPRequestError(
-                f"No fue posible consultar BCRPData: {exc}"
-            ) from exc
-
-        return self.parse_html(
-            url=str(response.url),
-            html=response.text,
-        )
+    @staticmethod
+    def _normalize_text(
+        value: str,
+    ) -> str:
+        return " ".join(
+            value.split()
+        ).strip()
 
     @classmethod
-    def validate_url(cls, url: str) -> None:
-        """
-        Comprueba que la URL sea realmente de BCRPData.
-        """
-
-        parsed = urlparse(url)
-
-        if parsed.scheme not in {"http", "https"}:
-            raise InvalidBCRPUrlError(
-                "La URL debe comenzar con http:// o https://"
-            )
-
-        if parsed.hostname != cls.HOST:
-            raise InvalidBCRPUrlError(
-                f"La URL no pertenece a {cls.HOST}"
-            )
-
-        if "/estadisticas/series/" not in parsed.path:
-            raise InvalidBCRPUrlError(
-                "La URL no corresponde al módulo de series de BCRPData."
-            )
-
-    @classmethod
-    def parse_html(
+    def _validate_url(
         cls,
         url: str,
-        html: str,
-    ) -> BCRPDataset:
+    ) -> str:
         """
-        Interpreta el HTML ya descargado.
-
-        Está separado de analyze() para poder probar el parser
-        sin necesidad de Internet.
+        Valida una URL BCRP y devuelve
+        la frecuencia detectada.
         """
 
-        cls.validate_url(url)
+        parsed = urlparse(url)
 
-        soup = BeautifulSoup(html, "lxml")
+        host = (
+            parsed.hostname or ""
+        ).casefold()
 
-        frequency = cls._extract_frequency(url)
-        dataset_name = cls._extract_dataset_name(soup)
-        series = cls._extract_series(
-            soup=soup,
-            page_url=url,
-            frequency=frequency,
-        )
-
-        if not series:
-            raise BCRPParseError(
-                "No se encontraron series estadísticas en la página."
+        if host != cls.BASE_HOST:
+            raise InvalidBCRPUrlError(
+                "La URL no pertenece a "
+                "BCRPData."
             )
 
-        return BCRPDataset(
-            frequency=frequency,
-            dataset_name=dataset_name,
-            series_count=len(series),
-            source_url=url,
-            series=series,
-        )
-
-    @classmethod
-    def _extract_frequency(cls, url: str) -> str:
-        parsed = urlparse(url)
-        path_parts = [
-            part.lower()
-            for part in parsed.path.split("/")
+        parts = [
+            part
+            for part
+            in parsed.path.split("/")
             if part
         ]
 
-        for url_value, normalized_value in cls.FREQUENCY_MAP.items():
-            if url_value in path_parts:
-                return normalized_value
+        try:
+            series_index = (
+                parts.index("series")
+            )
+        except ValueError as exc:
+            raise InvalidBCRPUrlError(
+                "La URL no corresponde "
+                "a una página de series "
+                "de BCRPData."
+            ) from exc
 
-        raise BCRPParseError(
-            "No fue posible identificar la frecuencia de la página BCRP."
+        frequency_index = (
+            series_index + 1
+        )
+
+        if (
+            frequency_index
+            >= len(parts)
+        ):
+            raise InvalidBCRPUrlError(
+                "La URL no contiene "
+                "una frecuencia BCRP."
+            )
+
+        frequency_path = (
+            parts[
+                frequency_index
+            ].casefold()
+        )
+
+        frequency = (
+            cls.FREQUENCY_MAP.get(
+                frequency_path
+            )
+        )
+
+        if frequency is None:
+            raise InvalidBCRPUrlError(
+                "La frecuencia indicada "
+                "en la URL BCRP no es "
+                "reconocida."
+            )
+
+        return frequency
+    
+    @classmethod
+    def validate_url(
+        cls,
+        url: str,
+    ) -> str:
+        """
+        Interfaz pública compatible con
+        versiones anteriores del analizador.
+        """
+
+        return cls._validate_url(
+            url
         )
 
     @classmethod
-    def _extract_dataset_name(cls, soup: BeautifulSoup) -> str:
+    def _extract_dataset_name(
+        cls,
+        soup: BeautifulSoup,
+        *,
+        parsed_series_count: int,
+    ) -> str:
         """
-        Identifica el nombre específico del dataset.
+        Busca el nombre específico del dataset.
 
-        BCRP suele mostrar:
-        H1 -> Series Mensuales (12 series)
-        H2 -> Nombre real del dataset - (12 series)
+        Prioriza encabezados como:
 
-        Se prioriza el encabezado específico que utiliza la forma:
-        "<nombre> - (<n> series)".
+        Índices fin de periodo
+        (variación porcentual) - (9 series)
+
+        por encima de encabezados genéricos:
+
+        Series Anuales (9 series)
         """
 
-        # Primera opción:
-        # buscar específicamente el encabezado que tiene
-        # " - (N series)", que corresponde al dataset concreto.
-        for element in soup.find_all(["h1", "h2", "h3"]):
-            text = " ".join(element.stripped_strings).strip()
+        candidates: list[
+            tuple[
+                str,
+                int,
+            ]
+        ] = []
+
+        for heading in soup.find_all(
+            ["h1", "h2", "h3"]
+        ):
+            text = (
+                cls._normalize_text(
+                    heading.get_text(
+                        " ",
+                        strip=True,
+                    )
+                )
+            )
 
             if not text:
                 continue
 
-            match = re.match(
-                r"^(?P<name>.+?)\s*-\s*"
-                r"\(\s*\d+\s+series?\s*\)\s*$",
-                text,
-                flags=re.IGNORECASE,
+            if (
+                cls.GENERIC_HEADING_PATTERN
+                .match(text)
+            ):
+                continue
+
+            match = (
+                cls.DATASET_HEADING_PATTERN
+                .match(text)
             )
 
-            if match:
-                name = match.group("name").strip()
+            if match is None:
+                continue
 
-                if name:
-                    return name
+            name = (
+                match.group("name")
+                .strip()
+            )
 
-        # Segunda opción:
-        # intentar obtener el último elemento textual del breadcrumb.
-        breadcrumbs = soup.select(
-            ".breadcrumb li, "
-            ".breadcrumb-item, "
-            "ul.breadcrumb li"
-        )
+            count = int(
+                match.group("count")
+            )
 
-        if breadcrumbs:
-            text = " ".join(
-                breadcrumbs[-1].stripped_strings
-            ).strip()
+            candidates.append(
+                (
+                    name,
+                    count,
+                )
+            )
+
+        # Primero intentamos encontrar
+        # exactamente el encabezado cuya
+        # cantidad coincide con las series
+        # realmente descubiertas.
+        for (
+            name,
+            count,
+        ) in candidates:
+            if (
+                count
+                == parsed_series_count
+            ):
+                return name
+
+        # En una página específica normalmente
+        # existe un único encabezado específico.
+        if candidates:
+            return candidates[0][0]
+
+        # Fallback:
+        # breadcrumb / title.
+        title = soup.find("title")
+
+        if title is not None:
+            text = (
+                cls._normalize_text(
+                    title.get_text(
+                        " ",
+                        strip=True,
+                    )
+                )
+            )
 
             if text:
                 return text
 
-        # Último fallback:
-        # un encabezado que no sea el genérico "Series Mensuales",
-        # "Series Anuales", etc.
-        for element in soup.find_all(["h1", "h2", "h3"]):
-            text = " ".join(element.stripped_strings).strip()
-
-            if not text:
-                continue
-
-            if re.match(
-                r"^Series\s+"
-                r"(Diarias|Semanales|Mensuales|Trimestrales|Anuales)"
-                r"\b",
-                text,
-                flags=re.IGNORECASE,
-            ):
-                continue
-
-            cleaned = re.sub(
-                r"\s*-\s*\(\s*\d+\s+series?\s*\)\s*$",
-                "",
-                text,
-                flags=re.IGNORECASE,
-            ).strip()
-
-            if cleaned:
-                return cleaned
-
         raise BCRPParseError(
-            "No fue posible identificar el nombre del dataset."
+            "No fue posible identificar "
+            "el nombre del dataset BCRP."
         )
 
     @classmethod
-    def _extract_series(
+    def _extract_result_url(
         cls,
-        soup: BeautifulSoup,
-        page_url: str,
-        frequency: str,
-    ) -> list[BCRPSeries]:
-        """
-        Busca filas que contengan:
-
-        Código
-        Nombre
-        Fecha inicio
-        Fecha fin
-        Última actualización
-
-        No depende de posiciones rígidas de columnas; primero interpreta
-        el contenido completo de cada fila.
-        """
-
-        found: dict[str, BCRPSeries] = {}
-
-        for row in soup.find_all("tr"):
-            row_text = " ".join(row.stripped_strings).strip()
-
-            if not row_text:
-                continue
-
-            match = cls.ROW_PATTERN.search(row_text)
-
-            if not match:
-                continue
-
-            code = match.group("code").upper()
-            name = match.group("name").strip()
-            start_period = match.group("start")
-            end_period = match.group("end")
-            last_update = match.group("updated")
-
-            result_url = cls._find_result_url(
-                row=row,
-                page_url=page_url,
-                code=code,
-                frequency=frequency,
-            )
-
-            found[code] = BCRPSeries(
-                code=code,
-                name=name,
-                start_period=start_period,
-                end_period=end_period,
-                last_update=last_update,
-                result_url=result_url,
-            )
-
-        return list(found.values())
-
-    @classmethod
-    def _find_result_url(
-        cls,
+        *,
         row,
-        page_url: str,
         code: str,
-        frequency: str,
+        source_url: str,
     ) -> str:
         """
-        Prefiere utilizar el enlace real presente en el HTML.
-
-        Si por alguna razón no estuviera en la fila, construye la
-        dirección individual conocida de BCRPData.
+        Obtiene la URL individual de la serie
+        a partir de los enlaces reales de la fila.
         """
 
-        for anchor in row.find_all("a", href=True):
-            href = anchor.get("href", "")
+        for anchor in row.find_all(
+            "a",
+            href=True,
+        ):
+            href = str(
+                anchor.get("href")
+            ).strip()
 
-            if code.lower() in href.lower():
-                return urljoin(page_url, href)
+            text = (
+                cls._normalize_text(
+                    anchor.get_text(
+                        " ",
+                        strip=True,
+                    )
+                )
+            )
 
-        frequency_url = {
-            "diaria": "diarias",
-            "semanal": "semanales",
-            "mensual": "mensuales",
-            "trimestral": "trimestrales",
-            "anual": "anuales",
-        }[frequency]
+            if (
+                code in href
+                or text == code
+            ):
+                return urljoin(
+                    source_url,
+                    href,
+                )
 
-        return (
-            "https://estadisticas.bcrp.gob.pe/"
-            f"estadisticas/series/{frequency_url}/"
-            f"resultados/{code}/html"
+        return ""
+
+    @classmethod
+    def _extract_series_name(
+        cls,
+        *,
+        row,
+        code: str,
+        cell_values: list[str],
+        code_index: int,
+    ) -> str:
+        """
+        Obtiene el nombre descriptivo de la serie
+        usando la estructura de columnas BCRP.
+
+        Después del código se espera:
+
+        nombre
+        inicio
+        fin
+        última actualización
+
+        No se utiliza heurística por longitud,
+        porque podría mezclar series cuando
+        existen estructuras HTML contenedoras.
+        """
+
+        values_after_code = (
+            cell_values[
+                code_index + 1:
+            ]
         )
+
+        if len(
+            values_after_code
+        ) >= 4:
+            name_parts = (
+                values_after_code[:-3]
+            )
+
+            name = (
+                cls._normalize_text(
+                    " ".join(
+                        name_parts
+                    )
+                )
+            )
+
+            if name:
+                return name
+
+        # Fallback conservador:
+        # buscar un enlace descriptivo cuyo
+        # destino pertenezca al código actual.
+        for anchor in row.find_all(
+            "a",
+            href=True,
+            recursive=False,
+        ):
+            href = str(
+                anchor.get("href")
+            )
+
+            text = (
+                cls._normalize_text(
+                    anchor.get_text(
+                        " ",
+                        strip=True,
+                    )
+                )
+            )
+
+            if (
+                text
+                and text != code
+                and code in href
+            ):
+                return text
+
+        raise BCRPParseError(
+            "No fue posible identificar "
+            f"el nombre de la serie {code}."
+        )
+
+    @classmethod
+    def _parse_series(
+        cls,
+        *,
+        soup: BeautifulSoup,
+        source_url: str,
+    ) -> list[BCRPSeries]:
+        """
+        Descubre las filas de series.
+
+        No aplica reglas temporales.
+
+        Los periodos se conservan exactamente
+        como aparecen en BCRP.
+        """
+
+        series: list[
+            BCRPSeries
+        ] = []
+
+        seen_codes: set[str] = set()
+
+        for row in soup.find_all("tr"):
+            cells = row.find_all(
+                ["td", "th"],
+                recursive=False,
+            )
+
+            if not cells:
+                continue
+
+            cell_values = [
+                cls._normalize_text(
+                    cell.get_text(
+                        " ",
+                        strip=True,
+                    )
+                )
+                for cell in cells
+            ]
+
+            cell_values = [
+                value
+                for value
+                in cell_values
+                if value
+            ]
+
+            if not cell_values:
+                continue
+
+            row_text = (
+                cls._normalize_text(
+                    row.get_text(
+                        " ",
+                        strip=True,
+                    )
+                )
+            )
+
+            code_match = (
+                cls.SERIES_CODE_PATTERN
+                .search(row_text)
+            )
+
+            if code_match is None:
+                continue
+
+            code = (
+                code_match.group(0)
+            )
+
+            if code in seen_codes:
+                continue
+
+            code_index: int | None = None
+
+            for index, value in enumerate(
+                cell_values
+            ):
+                if (
+                    code == value
+                    or code in value
+                ):
+                    code_index = index
+                    break
+
+            if code_index is None:
+                continue
+
+            values_after_code = (
+                cell_values[
+                    code_index + 1:
+                ]
+            )
+
+            # Después del código esperamos
+            # como mínimo:
+            #
+            # nombre
+            # inicio
+            # fin
+            # última actualización
+            #
+            # El formato del inicio/fin puede
+            # cambiar según la frecuencia.
+            if len(
+                values_after_code
+            ) < 4:
+                continue
+
+            last_update = (
+                values_after_code[-1]
+            )
+
+            end_period = (
+                values_after_code[-2]
+            )
+
+            start_period = (
+                values_after_code[-3]
+            )
+
+            # La actualización sí tiene una
+            # estructura uniforme en las
+            # páginas observadas de BCRP.
+            #
+            # Si en el futuro cambia, seguimos
+            # conservando el valor sin impedir
+            # el descubrimiento.
+            if not (
+                cls.UPDATE_DATE_PATTERN
+                .match(last_update)
+            ):
+                last_update = (
+                    values_after_code[-1]
+                )
+
+            name = (
+                cls._extract_series_name(
+                    row=row,
+                    code=code,
+                    cell_values=(
+                        cell_values
+                    ),
+                    code_index=(
+                        code_index
+                    ),
+                )
+            )
+
+            result_url = (
+                cls._extract_result_url(
+                    row=row,
+                    code=code,
+                    source_url=(
+                        source_url
+                    ),
+                )
+            )
+
+            series.append(
+                BCRPSeries(
+                    code=code,
+                    name=name,
+                    start_period=(
+                        start_period
+                    ),
+                    end_period=(
+                        end_period
+                    ),
+                    last_update=(
+                        last_update
+                    ),
+                    result_url=(
+                        result_url
+                    ),
+                )
+            )
+
+            seen_codes.add(
+                code
+            )
+
+        if not series:
+            raise BCRPParseError(
+                "No se encontraron series "
+                "estadísticas en la página."
+            )
+
+        return series
+
+    @classmethod
+    def parse_html(
+        cls,
+        *,
+        html: str,
+        source_url: str | None = None,
+        url: str | None = None,
+    ) -> BCRPDataset:
+        """
+        Analiza HTML BCRP previamente descargado.
+
+        Mantiene compatibilidad con las dos
+        formas utilizadas en el proyecto:
+
+            parse_html(
+                url="...",
+                html="...",
+            )
+
+        y:
+
+            parse_html(
+                source_url="...",
+                html="...",
+            )
+        """
+
+        resolved_url = (
+            source_url
+            if source_url is not None
+            else url
+        )
+
+        if resolved_url is None:
+            raise InvalidBCRPUrlError(
+                "Debe proporcionar una URL "
+                "de BCRPData."
+            )
+
+        frequency = (
+            cls._validate_url(
+                resolved_url
+            )
+        )
+
+        soup = BeautifulSoup(
+            html,
+            "lxml",
+        )
+
+        series = cls._parse_series(
+            soup=soup,
+            source_url=resolved_url,
+        )
+
+        dataset_name = (
+            cls._extract_dataset_name(
+                soup,
+                parsed_series_count=(
+                    len(series)
+                ),
+            )
+        )
+
+        return BCRPDataset(
+            source="BCRP",
+            frequency=frequency,
+            dataset_name=(
+                dataset_name
+            ),
+            series_count=len(
+                series
+            ),
+            source_url=(
+                resolved_url
+            ),
+            series=series,
+        )
+
+    async def analyze(
+        self,
+        url: str,
+    ) -> BCRPDataset:
+        """
+        Descarga y analiza una página
+        específica de series BCRP.
+        """
+
+        self._validate_url(
+            url
+        )
+
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 "
+                "AutomatizadorCSV/0.5"
+            ),
+            "Accept": (
+                "text/html,"
+                "application/xhtml+xml"
+            ),
+        }
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                follow_redirects=True,
+                headers=headers,
+            ) as client:
+                response = (
+                    await client.get(
+                        url
+                    )
+                )
+
+                response.raise_for_status()
+
+        except httpx.HTTPError as exc:
+            raise BCRPRequestError(
+                "No fue posible consultar "
+                "la página de BCRPData."
+            ) from exc
+
+        try:
+            return self.parse_html(
+                source_url=str(
+                    response.url
+                ),
+                html=response.text,
+            )
+
+        except (
+            InvalidBCRPUrlError,
+            BCRPParseError,
+        ):
+            raise
+
+        except Exception as exc:
+            raise BCRPParseError(
+                "No fue posible interpretar "
+                "la página de BCRPData."
+            ) from exc

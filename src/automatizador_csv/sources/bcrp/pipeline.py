@@ -12,11 +12,13 @@ from .models import (
     BCRPFlattenedDataset,
     BCRPSeries,
 )
-from .time_normalizer import BCRPTimeNormalizer
+from .time_normalizer import (
+    BCRPTimeNormalizer,
+)
 
 
 @dataclass
-class BCRPMonthlyPipelineResult:
+class BCRPPipelineResult:
     dataset: BCRPDataset
     api_result: BCRPApiResult
     flattened: BCRPFlattenedDataset
@@ -24,87 +26,220 @@ class BCRPMonthlyPipelineResult:
     end_period: str
 
 
-class BCRPMonthlyPipeline:
+# Compatibilidad con imports existentes.
+BCRPMonthlyPipelineResult = (
+    BCRPPipelineResult
+)
+
+
+class BCRPPipeline:
     """
-    Orquesta el flujo mensual completo:
+    Pipeline principal BCRP.
+
+    Frecuencias validadas actualmente:
+
+    - mensual;
+    - anual.
+
+    Flujo:
 
     URL
-      -> descubrimiento
-      -> selección de series
-      -> resolución del rango disponible
-      -> validación del rango solicitado
-      -> API
-      -> batching
-      -> consolidación
-      -> aplanado
+      ↓
+    Analyzer
+      ↓
+    selección de series
+      ↓
+    rango disponible
+      ↓
+    validación de rango
+      ↓
+    BCRP API
+      ↓
+    batching
+      ↓
+    consolidación
+      ↓
+    aplanado
     """
 
+    SUPPORTED_FREQUENCIES = {
+        "mensual",
+        "anual",
+    }
+
     def __init__(self) -> None:
-        self.analyzer = BCRPAnalyzer()
-        self.api = BCRPApiClient()
+        self.analyzer = (
+            BCRPAnalyzer()
+        )
+
+        self.api = (
+            BCRPApiClient()
+        )
 
     @staticmethod
     def _parse_api_period(
         period: str,
     ) -> tuple[int, int]:
         """
-        Convierte un periodo YYYY-M a una tupla
-        comparable.
+        Compatibilidad con la lógica
+        mensual anterior.
 
-        Ejemplo:
-
-        2024-3 -> (2024, 3)
+        2024-3
+            ↓
+        (2024, 3)
         """
 
-        try:
-            year_text, month_text = period.split(
-                "-",
-                maxsplit=1,
+        return (
+            BCRPPipeline
+            ._parse_period_key(
+                period,
+                frequency="mensual",
+            )
+        )
+
+    @staticmethod
+    def _parse_period_key(
+        period: str,
+        *,
+        frequency: str,
+    ) -> tuple[int, int]:
+        """
+        Convierte un periodo API
+        a una clave comparable.
+
+        Mensual:
+
+        2024-3
+            ↓
+        (2024, 3)
+
+        Anual:
+
+        2024
+            ↓
+        (2024, 0)
+        """
+
+        normalized_frequency = (
+            frequency
+            .strip()
+            .casefold()
+        )
+
+        if (
+            normalized_frequency
+            == "mensual"
+        ):
+            try:
+                (
+                    year_text,
+                    month_text,
+                ) = period.split(
+                    "-",
+                    maxsplit=1,
+                )
+
+                year = int(
+                    year_text
+                )
+
+                month = int(
+                    month_text
+                )
+
+            except (
+                ValueError,
+                AttributeError,
+            ) as exc:
+                raise BCRPError(
+                    f"Periodo inválido: "
+                    f"{period}. "
+                    "El formato esperado "
+                    "es YYYY-M."
+                ) from exc
+
+            if year < 1:
+                raise BCRPError(
+                    f"Año inválido: "
+                    f"{period}."
+                )
+
+            if (
+                month < 1
+                or month > 12
+            ):
+                raise BCRPError(
+                    f"Mes inválido: "
+                    f"{period}. "
+                    "El mes debe estar "
+                    "entre 1 y 12."
+                )
+
+            return (
+                year,
+                month,
             )
 
-            year = int(year_text)
-            month = int(month_text)
+        if (
+            normalized_frequency
+            == "anual"
+        ):
+            value = period.strip()
 
-        except (
-            ValueError,
-            AttributeError,
-        ) as exc:
-            raise BCRPError(
-                f"Periodo inválido: {period}. "
-                "El formato esperado es YYYY-M."
-            ) from exc
+            if (
+                len(value) != 4
+                or not value.isdigit()
+            ):
+                raise BCRPError(
+                    "Periodo anual inválido: "
+                    f"{period}. "
+                    "El formato esperado "
+                    "es YYYY."
+                )
 
-        if year < 1:
-            raise BCRPError(
-                f"Año inválido: {period}."
+            year = int(
+                value
             )
 
-        if month < 1 or month > 12:
-            raise BCRPError(
-                f"Mes inválido: {period}. "
-                "El mes debe estar entre 1 y 12."
+            if year < 1:
+                raise BCRPError(
+                    f"Año inválido: "
+                    f"{period}."
+                )
+
+            return (
+                year,
+                0,
             )
 
-        return year, month
+        raise BCRPError(
+            "El pipeline todavía "
+            "no soporta la frecuencia: "
+            f"{frequency}."
+        )
 
     @staticmethod
     def _select_series(
         dataset: BCRPDataset,
-        series_codes: list[str] | None,
+        series_codes: (
+            list[str] | None
+        ),
     ) -> list[BCRPSeries]:
         """
-        Resuelve las series que realmente serán
-        procesadas.
-
         series_codes=None:
-            procesa todas las series.
+
+            procesa todas.
 
         series_codes=[...]:
-            procesa únicamente las seleccionadas.
+
+            procesa únicamente
+            las seleccionadas.
         """
 
         if series_codes is None:
-            return list(dataset.series)
+            return list(
+                dataset.series
+            )
 
         cleaned_codes = [
             code.strip()
@@ -114,39 +249,54 @@ class BCRPMonthlyPipeline:
 
         if not cleaned_codes:
             raise BCRPError(
-                "Debe seleccionar al menos "
-                "una serie."
+                "Debe seleccionar "
+                "al menos una serie."
             )
 
-        if len(cleaned_codes) != len(
-            set(cleaned_codes)
+        if len(
+            cleaned_codes
+        ) != len(
+            set(
+                cleaned_codes
+            )
         ):
             raise BCRPError(
                 "La selección contiene "
-                "códigos de serie duplicados."
+                "códigos de serie "
+                "duplicados."
             )
 
         available_by_code = {
             series.code: series
-            for series in dataset.series
+            for series
+            in dataset.series
         }
 
         unknown_codes = [
             code
-            for code in cleaned_codes
-            if code not in available_by_code
+            for code
+            in cleaned_codes
+            if (
+                code
+                not in available_by_code
+            )
         ]
 
         if unknown_codes:
             raise BCRPError(
-                "Las siguientes series no "
-                "pertenecen al recurso: "
-                + ", ".join(unknown_codes)
+                "Las siguientes series "
+                "no pertenecen al recurso: "
+                + ", ".join(
+                    unknown_codes
+                )
             )
 
         return [
-            available_by_code[code]
-            for code in cleaned_codes
+            available_by_code[
+                code
+            ]
+            for code
+            in cleaned_codes
         ]
 
     @classmethod
@@ -157,67 +307,132 @@ class BCRPMonthlyPipeline:
         end_period: str,
         available_start: str,
         available_end: str,
+        frequency: (
+            str | None
+        ) = None,
     ) -> None:
+        """
+        Valida rangos mensuales
+        y anuales.
+
+        frequency es opcional para
+        conservar compatibilidad con
+        llamadas mensuales anteriores.
+        """
+
+        resolved_frequency = (
+            frequency
+        )
+
+        if (
+            resolved_frequency
+            is None
+        ):
+            resolved_frequency = (
+                "mensual"
+                if (
+                    "-"
+                    in available_start
+                )
+                else "anual"
+            )
+
         requested_start = (
-            cls._parse_api_period(
-                start_period
+            cls._parse_period_key(
+                start_period,
+                frequency=(
+                    resolved_frequency
+                ),
             )
         )
 
         requested_end = (
-            cls._parse_api_period(
-                end_period
+            cls._parse_period_key(
+                end_period,
+                frequency=(
+                    resolved_frequency
+                ),
             )
         )
 
-        minimum = cls._parse_api_period(
-            available_start
-        )
-
-        maximum = cls._parse_api_period(
-            available_end
-        )
-
-        if requested_start > requested_end:
-            raise BCRPError(
-                "El periodo inicial no puede "
-                "ser posterior al periodo final."
+        minimum = (
+            cls._parse_period_key(
+                available_start,
+                frequency=(
+                    resolved_frequency
+                ),
             )
+        )
 
-        if requested_start < minimum:
+        maximum = (
+            cls._parse_period_key(
+                available_end,
+                frequency=(
+                    resolved_frequency
+                ),
+            )
+        )
+
+        if (
+            requested_start
+            > requested_end
+        ):
             raise BCRPError(
                 "El periodo inicial "
-                f"{start_period} está fuera "
-                "del rango disponible. "
-                "Este recurso comienza en "
-                f"{available_start}."
+                "no puede ser posterior "
+                "al periodo final."
             )
 
-        if requested_start > maximum:
+        if (
+            requested_start
+            < minimum
+        ):
             raise BCRPError(
                 "El periodo inicial "
-                f"{start_period} está fuera "
-                "del rango disponible. "
-                "Este recurso termina en "
-                f"{available_end}."
+                f"{start_period} "
+                "está fuera del rango "
+                "disponible. "
+                "Este recurso comienza "
+                f"en {available_start}."
             )
 
-        if requested_end < minimum:
+        if (
+            requested_start
+            > maximum
+        ):
             raise BCRPError(
-                "El periodo final "
-                f"{end_period} está fuera "
-                "del rango disponible. "
-                "Este recurso comienza en "
-                f"{available_start}."
+                "El periodo inicial "
+                f"{start_period} "
+                "está fuera del rango "
+                "disponible. "
+                "Este recurso termina "
+                f"en {available_end}."
             )
 
-        if requested_end > maximum:
+        if (
+            requested_end
+            < minimum
+        ):
             raise BCRPError(
                 "El periodo final "
-                f"{end_period} está fuera "
-                "del rango disponible. "
-                "Este recurso termina en "
-                f"{available_end}."
+                f"{end_period} "
+                "está fuera del rango "
+                "disponible. "
+                "Este recurso comienza "
+                f"en {available_start}."
+            )
+
+        if (
+            requested_end
+            > maximum
+        ):
+            raise BCRPError(
+                "El periodo final "
+                f"{end_period} "
+                "está fuera del rango "
+                "disponible. "
+                "Este recurso termina "
+                f"en {available_end}."
             )
 
     @staticmethod
@@ -225,111 +440,173 @@ class BCRPMonthlyPipeline:
         dataset: BCRPDataset,
     ) -> tuple[str, str]:
         """
-        Calcula el rango global de las series
-        contenidas en el dataset recibido.
+        Calcula el rango global de
+        las series actualmente
+        seleccionadas.
 
-        Esto es importante porque el dataset
-        puede contener TODAS las series o
-        solamente las seleccionadas.
+        Mensual:
+
+        May-2005 ... Ago-2026
+            ↓
+        2005-5 ... 2026-8
+
+        Anual:
+
+        1926 ... 2025
+            ↓
+        1926 ... 2025
         """
 
         if not dataset.series:
             raise BCRPError(
-                "El dataset no contiene series."
+                "El dataset no "
+                "contiene series."
             )
 
-        if dataset.frequency != "mensual":
+        frequency = (
+            dataset.frequency
+            .strip()
+            .casefold()
+        )
+
+        if (
+            frequency
+            not in (
+                BCRPPipeline
+                .SUPPORTED_FREQUENCIES
+            )
+        ):
             raise BCRPError(
                 "La resolución automática "
-                "implementada actualmente "
-                "corresponde a datasets "
-                "mensuales."
+                "todavía no soporta "
+                "la frecuencia: "
+                f"{dataset.frequency}."
             )
 
         starts = [
-            BCRPTimeNormalizer.normalize_monthly(
-                series.start_period
+            BCRPTimeNormalizer
+            .normalize(
+                series.start_period,
+                frequency=frequency,
             )
-            for series in dataset.series
+            for series
+            in dataset.series
         ]
 
         ends = [
-            BCRPTimeNormalizer.normalize_monthly(
-                series.end_period
+            BCRPTimeNormalizer
+            .normalize(
+                series.end_period,
+                frequency=frequency,
             )
-            for series in dataset.series
+            for series
+            in dataset.series
         ]
 
         earliest = min(
             starts,
-            key=lambda item: item.date,
+            key=lambda item: (
+                item.date
+            ),
         )
 
         latest = max(
             ends,
-            key=lambda item: item.date,
+            key=lambda item: (
+                item.date
+            ),
         )
 
         start_period = (
-            f"{earliest.year}-"
-            f"{earliest.month}"
+            BCRPTimeNormalizer
+            .to_api_period(
+                earliest.original,
+                frequency=frequency,
+            )
         )
 
         end_period = (
-            f"{latest.year}-"
-            f"{latest.month}"
+            BCRPTimeNormalizer
+            .to_api_period(
+                latest.original,
+                frequency=frequency,
+            )
         )
 
-        return start_period, end_period
+        return (
+            start_period,
+            end_period,
+        )
 
     async def process(
         self,
         url: str,
-        start_period: str | None = None,
-        end_period: str | None = None,
-        series_codes: list[str] | None = None,
-    ) -> BCRPMonthlyPipelineResult:
+        start_period: (
+            str | None
+        ) = None,
+        end_period: (
+            str | None
+        ) = None,
+        series_codes: (
+            list[str] | None
+        ) = None,
+    ) -> BCRPPipelineResult:
         """
-        Ejecuta el pipeline mensual completo.
+        Ejecuta el pipeline completo.
 
-        Permite:
+        Actualmente:
 
-        - todas las series;
-        - un subconjunto de series;
-        - rango automático;
-        - rango personalizado.
+        mensual ✅
+        anual   ✅
         """
 
         original_dataset = (
-            await self.analyzer.analyze(
+            await self
+            .analyzer
+            .analyze(
                 url
             )
         )
 
+        frequency = (
+            original_dataset
+            .frequency
+            .strip()
+            .casefold()
+        )
+
         if (
-            original_dataset.frequency
-            != "mensual"
+            frequency
+            not in (
+                self
+                .SUPPORTED_FREQUENCIES
+            )
         ):
             raise BCRPError(
-                "Esta primera versión del "
-                "pipeline solamente procesa "
-                "datasets mensuales."
+                "El pipeline todavía "
+                "no soporta "
+                "la frecuencia: "
+                f"{original_dataset.frequency}."
             )
 
         selected_series = (
             self._select_series(
-                dataset=original_dataset,
-                series_codes=series_codes,
+                dataset=(
+                    original_dataset
+                ),
+                series_codes=(
+                    series_codes
+                ),
             )
         )
 
-        # A partir de este punto el pipeline
-        # trabaja únicamente con las series
-        # seleccionadas.
         dataset = (
-            original_dataset.model_copy(
+            original_dataset
+            .model_copy(
                 update={
-                    "series": selected_series,
+                    "series": (
+                        selected_series
+                    ),
                     "series_count": len(
                         selected_series
                     ),
@@ -340,65 +617,123 @@ class BCRPMonthlyPipeline:
         (
             available_start,
             available_end,
-        ) = self.resolve_full_range(
-            dataset
+        ) = (
+            self.resolve_full_range(
+                dataset
+            )
         )
 
-        # Sin fechas:
-        # usar el rango completo de las series
-        # seleccionadas.
         if (
             start_period is None
             and end_period is None
         ):
-            start_period = available_start
-            end_period = available_end
+            start_period = (
+                available_start
+            )
+
+            end_period = (
+                available_end
+            )
 
         elif (
             start_period is None
             or end_period is None
         ):
             raise BCRPError(
-                "Debe indicar ambos períodos "
-                "o dejar ambos vacíos."
+                "Debe indicar ambos "
+                "períodos o dejar "
+                "ambos vacíos."
             )
 
         else:
             self._validate_requested_range(
-                start_period=start_period,
-                end_period=end_period,
-                available_start=available_start,
-                available_end=available_end,
+                start_period=(
+                    start_period
+                ),
+                end_period=(
+                    end_period
+                ),
+                available_start=(
+                    available_start
+                ),
+                available_end=(
+                    available_end
+                ),
+                frequency=(
+                    frequency
+                ),
             )
 
         codes = [
             series.code
-            for series in dataset.series
+            for series
+            in dataset.series
         ]
 
         series_names = {
             series.code: series.name
-            for series in dataset.series
+            for series
+            in dataset.series
         }
 
-        api_result = await self.api.fetch_many(
-            codes=codes,
-            series_names=series_names,
-            start_period=start_period,
-            end_period=end_period,
-            language="esp",
-        )
-
-        flattened = (
-            BCRPFlattener.flatten_monthly(
-                api_result
+        api_result = (
+            await self
+            .api
+            .fetch_many(
+                codes=codes,
+                series_names=(
+                    series_names
+                ),
+                start_period=(
+                    start_period
+                ),
+                end_period=(
+                    end_period
+                ),
+                language="esp",
             )
         )
 
-        return BCRPMonthlyPipelineResult(
-            dataset=dataset,
-            api_result=api_result,
-            flattened=flattened,
-            start_period=start_period,
-            end_period=end_period,
+        flattened = (
+            BCRPFlattener
+            .flatten(
+                api_result,
+                frequency=(
+                    frequency
+                ),
+                dataset_title=(
+                    dataset
+                    .dataset_name
+                ),
+            )
         )
+
+        return (
+            BCRPPipelineResult(
+                dataset=dataset,
+                api_result=(
+                    api_result
+                ),
+                flattened=(
+                    flattened
+                ),
+                start_period=(
+                    start_period
+                ),
+                end_period=(
+                    end_period
+                ),
+            )
+        )
+
+
+# Compatibilidad temporal.
+#
+# FastAPI, export_cli y pruebas antiguas
+# pueden seguir utilizando este nombre.
+#
+# Internamente ya es el mismo pipeline
+# genérico.
+BCRPMonthlyPipeline = (
+    BCRPPipeline
+)

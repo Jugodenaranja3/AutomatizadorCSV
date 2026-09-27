@@ -18,8 +18,12 @@ class BCRPTimeNormalizer:
     """
     Normaliza períodos temporales de BCRP.
 
-    Por ahora solamente implementamos frecuencia mensual,
-    que es la frecuencia que ya hemos validado con datos reales.
+    Frecuencias validadas actualmente:
+    - mensual;
+    - anual.
+
+    El valor original siempre se conserva
+    para mantener trazabilidad.
     """
 
     MONTHS = {
@@ -36,6 +40,11 @@ class BCRPTimeNormalizer:
         "oct": 10,
         "nov": 11,
         "dic": 12,
+    }
+
+    SUPPORTED_FREQUENCIES = {
+        "mensual",
+        "anual",
     }
 
     @classmethod
@@ -62,13 +71,22 @@ class BCRPTimeNormalizer:
 
         if not match:
             raise BCRPParseError(
-                f"Periodo mensual BCRP no reconocido: {period}"
+                "Periodo mensual BCRP "
+                f"no reconocido: {period}"
             )
 
-        month_key = match.group("month").casefold()
-        year = int(match.group("year"))
+        month_key = (
+            match.group("month")
+            .casefold()
+        )
 
-        month = cls.MONTHS.get(month_key)
+        year = int(
+            match.group("year")
+        )
+
+        month = cls.MONTHS.get(
+            month_key
+        )
 
         if month is None:
             raise BCRPParseError(
@@ -94,22 +112,158 @@ class BCRPTimeNormalizer:
         )
 
     @classmethod
+    def normalize_annual(
+        cls,
+        period: str,
+    ) -> NormalizedPeriod:
+        """
+        Convierte un periodo anual:
+
+        2024
+            ↓
+        2024-12-31
+
+        El 31 de diciembre es una convención
+        de normalización.
+
+        No implica que BCRP haya publicado
+        la observación específicamente ese día.
+
+        El periodo original se conserva en:
+
+        original
+        """
+
+        value = period.strip()
+
+        if not re.fullmatch(
+            r"\d{4}",
+            value,
+        ):
+            raise BCRPParseError(
+                "Periodo anual BCRP "
+                f"no reconocido: {period}. "
+                "El formato esperado es YYYY."
+            )
+
+        year = int(value)
+
+        if year < 1:
+            raise BCRPParseError(
+                f"Año BCRP no reconocido: {period}"
+            )
+
+        return NormalizedPeriod(
+            original=period,
+            date=date(
+                year,
+                12,
+                31,
+            ),
+            year=year,
+            month=12,
+        )
+
+    @classmethod
+    def normalize(
+        cls,
+        period: str,
+        *,
+        frequency: str,
+    ) -> NormalizedPeriod:
+        """
+        Normaliza un periodo según
+        la frecuencia del dataset.
+        """
+
+        normalized_frequency = (
+            frequency
+            .strip()
+            .casefold()
+        )
+
+        if (
+            normalized_frequency
+            == "mensual"
+        ):
+            return cls.normalize_monthly(
+                period
+            )
+
+        if (
+            normalized_frequency
+            == "anual"
+        ):
+            return cls.normalize_annual(
+                period
+            )
+
+        raise BCRPParseError(
+            "La normalización temporal "
+            "todavía no soporta "
+            f"la frecuencia: {frequency}."
+        )
+
+    @classmethod
     def to_api_period(
         cls,
         period: str,
+        *,
+        frequency: str = "mensual",
     ) -> str:
         """
-        Convierte:
+        Convierte el periodo publicado
+        en la página al formato API BCRP.
 
-        Ene-1991 -> 1991-1
-        Ago-2026 -> 2026-8
+        Mensual:
 
-        que es el formato esperado por la API BCRP.
+        Ene-1991
+            ↓
+        1991-1
+
+        Anual:
+
+        2024
+            ↓
+        2024
+
+        'mensual' continúa siendo el valor
+        por defecto para mantener compatibilidad
+        con el código ya existente.
         """
 
-        normalized = cls.normalize_monthly(period)
+        normalized_frequency = (
+            frequency
+            .strip()
+            .casefold()
+        )
 
-        return (
-            f"{normalized.year}-"
-            f"{normalized.month}"
+        normalized = cls.normalize(
+            period,
+            frequency=(
+                normalized_frequency
+            ),
+        )
+
+        if (
+            normalized_frequency
+            == "mensual"
+        ):
+            return (
+                f"{normalized.year}-"
+                f"{normalized.month}"
+            )
+
+        if (
+            normalized_frequency
+            == "anual"
+        ):
+            return str(
+                normalized.year
+            )
+
+        raise BCRPParseError(
+            "La conversión a periodo API "
+            "todavía no soporta "
+            f"la frecuencia: {frequency}."
         )

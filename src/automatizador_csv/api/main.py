@@ -3,15 +3,25 @@ from fastapi.middleware.cors import (
     CORSMiddleware,
 )
 
-from .bcrp_routes import router as bcrp_router
+from .bcrp_dataset_routes import (
+    router as bcrp_dataset_router,
+)
+from .bcrp_frequency_routes import (
+    router as bcrp_frequency_router,
+)
+from .bcrp_routes import (
+    router as bcrp_router,
+)
 
 
 app = FastAPI(
     title="AutomatizadorCSV API",
-    version="0.2.0",
+    version="0.4.0",
     description=(
-        "API para descarga, normalización y "
-        "aplanado de datasets estadísticos."
+        "API para descubrimiento, "
+        "descarga, normalización y "
+        "aplanado de datasets "
+        "estadísticos."
     ),
 )
 
@@ -32,10 +42,21 @@ app.add_middleware(
 async def health():
     return {
         "status": "ok",
-        "service": "AutomatizadorCSV API",
+        "service": (
+            "AutomatizadorCSV API"
+        ),
+        "version": "0.4.0",
     }
 
 
 app.include_router(
     bcrp_router
+)
+
+app.include_router(
+    bcrp_frequency_router
+)
+
+app.include_router(
+    bcrp_dataset_router
 )
