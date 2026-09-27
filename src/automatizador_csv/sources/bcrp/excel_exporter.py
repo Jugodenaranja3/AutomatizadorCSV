@@ -377,34 +377,67 @@ class BCRPExcelExporter:
         result: BCRPPipelineResult,
     ) -> None:
         """
-        Escribe el dataset ya aplanado.
+        Escribe el dataset aplanado respetando
+        la granularidad temporal real de BCRP.
 
-        La estructura empresarial permanece:
+        Diaria:
+            Categoria
+            Fecha
+            año
+            mes
+            día
+            medida
 
-        Categoria
-        Fecha
-        año
-        mes
-        medida
+        Mensual:
+            Categoria
+            Fecha
+            año
+            mes
+            medida
 
-        En frecuencia anual:
+        Trimestral:
+            Categoria
+            Fecha
+            año
+            trimestre
+            medida
 
-        Fecha = 31/12/YYYY
-        mes   = 12
-
-        como convención temporal.
+        Anual:
+            Categoria
+            Fecha
+            año
+            medida
         """
 
-        flattened = (
-            result.flattened
+        flattened = result.flattened
+
+        frequency = (
+            result.dataset.frequency
+            .strip()
+            .casefold()
         )
+
+        supported_frequencies = {
+            "diaria",
+            "mensual",
+            "trimestral",
+            "anual",
+        }
+
+        if (
+            frequency
+            not in supported_frequencies
+        ):
+            raise ValueError(
+                "Frecuencia BCRP "
+                "no soportada para Excel: "
+                f"{result.dataset.frequency}"
+            )
 
         ws.cell(
             row=1,
             column=1,
-            value=(
-                flattened.title
-            ),
+            value=flattened.title,
         )
 
         ws["A1"].font = Font(
@@ -417,13 +450,41 @@ class BCRPExcelExporter:
             )
         )
 
-        headers = [
-            "Categoria",
-            "Fecha",
-            "año",
-            "mes",
-            value_column_name,
-        ]
+        if frequency == "diaria":
+            headers = [
+                "Categoria",
+                "Fecha",
+                "año",
+                "mes",
+                "día",
+                value_column_name,
+            ]
+
+        elif frequency == "mensual":
+            headers = [
+                "Categoria",
+                "Fecha",
+                "año",
+                "mes",
+                value_column_name,
+            ]
+
+        elif frequency == "trimestral":
+            headers = [
+                "Categoria",
+                "Fecha",
+                "año",
+                "trimestre",
+                value_column_name,
+            ]
+
+        else:
+            headers = [
+                "Categoria",
+                "Fecha",
+                "año",
+                value_column_name,
+            ]
 
         for (
             column,
@@ -453,50 +514,73 @@ class BCRPExcelExporter:
             ordered_rows,
             start=3,
         ):
-            ws.cell(
-                row=row_index,
-                column=1,
-                value=row.category,
-            )
+            values: list[object] = [
+                row.category,
+                row.date,
+                row.year,
+            ]
 
-            date_cell = ws.cell(
-                row=row_index,
-                column=2,
-                value=row.date,
-            )
+            if frequency == "diaria":
+                values.extend(
+                    [
+                        row.date.month,
+                        row.date.day,
+                    ]
+                )
 
-            date_cell.number_format = (
-                "yyyy/mm/dd"
-            )
+            elif frequency == "mensual":
+                values.append(
+                    row.month
+                )
 
-            ws.cell(
-                row=row_index,
-                column=3,
-                value=row.year,
-            )
-
-            ws.cell(
-                row=row_index,
-                column=4,
-                value=row.month,
-            )
-
-            value_cell = ws.cell(
-                row=row_index,
-                column=5,
-                value=(
-                    row.value
-                    if (
-                        row.value
-                        is not None
+            elif frequency == "trimestral":
+                quarter = (
+                    (
+                        row.date.month
+                        - 1
                     )
-                    else None
-                ),
+                    // 3
+                    + 1
+                )
+
+                values.append(
+                    quarter
+                )
+
+            # En frecuencia anual no se agrega
+            # mes porque BCRP no publica una
+            # observación mensual.
+            values.append(
+                row.value
+                if row.value is not None
+                else None
             )
 
-            value_cell.number_format = (
-                "0.###############"
-            )
+            for (
+                column,
+                value,
+            ) in enumerate(
+                values,
+                start=1,
+            ):
+                cell = ws.cell(
+                    row=row_index,
+                    column=column,
+                    value=value,
+                )
+
+                if column == 2:
+                    cell.number_format = (
+                        "yyyy/mm/dd"
+                    )
+
+                if (
+                    column
+                    == len(headers)
+                ):
+                    cell.number_format = (
+                        "0.###############"
+                    )
 
         cls._style_header_row(
             ws,
@@ -506,40 +590,59 @@ class BCRPExcelExporter:
         ws.freeze_panes = "A3"
 
         if ws.max_row >= 3:
-            ws.auto_filter.ref = (
-                f"A2:E{ws.max_row}"
+            last_column = (
+                get_column_letter(
+                    len(headers)
+                )
             )
 
-        ws.column_dimensions[
-            "A"
-        ].width = 68
+            ws.auto_filter.ref = (
+                f"A2:"
+                f"{last_column}"
+                f"{ws.max_row}"
+            )
 
-        ws.column_dimensions[
-            "B"
-        ].width = 15
+        widths = {
+            "Categoria": 68,
+            "Fecha": 15,
+            "año": 10,
+            "mes": 10,
+            "día": 10,
+            "trimestre": 14,
+        }
 
-        ws.column_dimensions[
-            "C"
-        ].width = 10
+        for (
+            column_index,
+            header,
+        ) in enumerate(
+            headers,
+            start=1,
+        ):
+            letter = (
+                get_column_letter(
+                    column_index
+                )
+            )
 
-        ws.column_dimensions[
-            "D"
-        ].width = 10
+            ws.column_dimensions[
+                letter
+            ].width = (
+                widths.get(
+                    header,
+                    24,
+                )
+            )
 
-        ws.column_dimensions[
-            "E"
-        ].width = 24
-
-        for row in ws.iter_rows(
+        for row_cells in ws.iter_rows(
             min_row=3,
             min_col=1,
             max_col=1,
         ):
-            row[0].alignment = (
-                Alignment(
-                    wrap_text=True,
-                    vertical="top",
-                )
+            row_cells[
+                0
+            ].alignment = Alignment(
+                wrap_text=True,
+                vertical="top",
             )
 
     @classmethod
@@ -550,20 +653,35 @@ class BCRPExcelExporter:
     ) -> None:
         dataset = result.dataset
 
-        temporal_convention = (
-            "Último día del mes"
-            if (
-                dataset.frequency
-                == "mensual"
-            )
-            else (
+        frequency = (
+            dataset.frequency
+            .strip()
+            .casefold()
+        )
+
+        temporal_conventions = {
+            "diaria": (
+                "Fecha diaria real "
+                "publicada por BCRP"
+            ),
+            "mensual": (
+                "Último día del mes "
+                "como convención mensual"
+            ),
+            "trimestral": (
+                "Último día del trimestre "
+                "como convención trimestral"
+            ),
+            "anual": (
                 "31 de diciembre "
                 "como convención anual"
-                if (
-                    dataset.frequency
-                    == "anual"
-                )
-                else "No definida"
+            ),
+        }
+
+        temporal_convention = (
+            temporal_conventions.get(
+                frequency,
+                "No definida",
             )
         )
 
