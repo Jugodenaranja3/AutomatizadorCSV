@@ -37,7 +37,6 @@ class BCRPFrequencyDiscovery:
     realmente en la navegación:
 
     DIARIAS
-    SEMANALES
     MENSUALES
     TRIMESTRALES
     ANUALES
@@ -51,10 +50,6 @@ class BCRPFrequencyDiscovery:
         "diarias": (
             "diaria",
             "Diaria",
-        ),
-        "semanales": (
-            "semanal",
-            "Semanal",
         ),
         "mensuales": (
             "mensual",
@@ -72,10 +67,9 @@ class BCRPFrequencyDiscovery:
 
     ORDER = {
         "diaria": 1,
-        "semanal": 2,
-        "mensual": 3,
-        "trimestral": 4,
-        "anual": 5,
+        "mensual": 2,
+        "trimestral": 3,
+        "anual": 4,
     }
 
     def __init__(

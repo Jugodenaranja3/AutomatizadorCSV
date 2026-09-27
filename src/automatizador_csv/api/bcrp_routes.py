@@ -3,12 +3,13 @@
 from pathlib import Path
 from uuid import uuid4
 
-from automatizador_csv.sources.bcrp.time_normalizer import (
-    BCRPTimeNormalizer,
+from fastapi import (
+    APIRouter,
+    HTTPException,
 )
-
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import (
+    FileResponse,
+)
 
 from automatizador_csv.sources.bcrp.analyzer import (
     BCRPAnalyzer,
@@ -20,7 +21,10 @@ from automatizador_csv.sources.bcrp.excel_exporter import (
     BCRPExcelExporter,
 )
 from automatizador_csv.sources.bcrp.pipeline import (
-    BCRPMonthlyPipeline,
+    BCRPPipeline,
+)
+from automatizador_csv.sources.bcrp.time_normalizer import (
+    BCRPTimeNormalizer,
 )
 
 from .schemas import (
@@ -35,11 +39,17 @@ router = APIRouter(
 )
 
 
-OUTPUT_DIRECTORY = Path("output/web")
+OUTPUT_DIRECTORY = Path(
+    "output/web"
+)
 
 # MVP:
-# registro temporal en memoria de archivos generados.
-GENERATED_FILES: dict[str, Path] = {}
+# registro temporal en memoria
+# de archivos generados.
+GENERATED_FILES: dict[
+    str,
+    Path,
+] = {}
 
 
 @router.post("/analyze")
@@ -47,26 +57,88 @@ async def analyze_bcrp(
     request: BCRPAnalyzeRequest,
 ):
     """
-    Analiza una URL BCRP sin descargar todavía
-    todo el dataset ni generar Excel.
+    Analiza un dataset específico BCRP.
+
+    Actualmente soporta:
+
+    - mensual;
+    - anual.
+
+    Devuelve:
+
+    - metadata;
+    - series;
+    - rango disponible;
+    - periodos API normalizados.
     """
 
     analyzer = BCRPAnalyzer()
 
     try:
-        dataset = await analyzer.analyze(
-            request.url
+        dataset = (
+            await analyzer.analyze(
+                request.url
+            )
         )
 
-        if dataset.frequency == "mensual":
-            start_period, end_period = (
-                BCRPMonthlyPipeline.resolve_full_range(
-                    dataset
+        (
+            start_period,
+            end_period,
+        ) = (
+            BCRPPipeline
+            .resolve_full_range(
+                dataset
+            )
+        )
+
+        series_payload = []
+
+        for series in dataset.series:
+            api_start_period = (
+                BCRPTimeNormalizer
+                .to_api_period(
+                    series.start_period,
+                    frequency=(
+                        dataset.frequency
+                    ),
                 )
             )
-        else:
-            start_period = None
-            end_period = None
+
+            api_end_period = (
+                BCRPTimeNormalizer
+                .to_api_period(
+                    series.end_period,
+                    frequency=(
+                        dataset.frequency
+                    ),
+                )
+            )
+
+            series_payload.append(
+                {
+                    "code": (
+                        series.code
+                    ),
+                    "name": (
+                        series.name
+                    ),
+                    "start_period": (
+                        series.start_period
+                    ),
+                    "end_period": (
+                        series.end_period
+                    ),
+                    "api_start_period": (
+                        api_start_period
+                    ),
+                    "api_end_period": (
+                        api_end_period
+                    ),
+                    "last_update": (
+                        series.last_update
+                    ),
+                }
+            )
 
     except BCRPError as exc:
         raise HTTPException(
@@ -76,42 +148,23 @@ async def analyze_bcrp(
 
     return {
         "source": dataset.source,
-        "dataset_name": dataset.dataset_name,
-        "frequency": dataset.frequency,
-        "series_count": dataset.series_count,
-        "source_url": dataset.source_url,
+        "dataset_name": (
+            dataset.dataset_name
+        ),
+        "frequency": (
+            dataset.frequency
+        ),
+        "series_count": (
+            dataset.series_count
+        ),
+        "source_url": (
+            dataset.source_url
+        ),
         "available_range": {
             "start": start_period,
             "end": end_period,
         },
-        "series": [
-            {
-                "code": series.code,
-                "name": series.name,
-                "start_period": (
-                    series.start_period
-                ),
-                "end_period": (
-                    series.end_period
-                ),
-                "api_start_period": (
-                    BCRPTimeNormalizer
-                    .to_api_period(
-                        series.start_period
-                    )
-                ),
-                "api_end_period": (
-                    BCRPTimeNormalizer
-                    .to_api_period(
-                        series.end_period
-                    )
-                ),
-                "last_update": (
-                    series.last_update
-                ),
-            }
-            for series in dataset.series
-        ],
+        "series": series_payload,
     }
 
 
@@ -120,26 +173,50 @@ async def process_bcrp(
     request: BCRPProcessRequest,
 ):
     """
-    Ejecuta el pipeline mensual completo:
+    Ejecuta el pipeline BCRP completo.
 
-    URL
-      -> análisis
-      -> API BCRP
-      -> batching
-      -> consolidación
-      -> aplanado
-      -> validación
-      -> Excel
+    Actualmente soporta:
+
+    - mensual;
+    - anual.
+
+    Flujo:
+
+    dataset
+      ↓
+    selección de series
+      ↓
+    rango
+      ↓
+    API BCRP
+      ↓
+    batching
+      ↓
+    consolidación
+      ↓
+    aplanado
+      ↓
+    validación
+      ↓
+    Excel
     """
 
-    pipeline = BCRPMonthlyPipeline()
+    pipeline = BCRPPipeline()
 
     try:
-        result = await pipeline.process(
-            url=request.url,
-            start_period=request.start_period,
-            end_period=request.end_period,
-            series_codes=request.series_codes,
+        result = (
+            await pipeline.process(
+                url=request.url,
+                start_period=(
+                    request.start_period
+                ),
+                end_period=(
+                    request.end_period
+                ),
+                series_codes=(
+                    request.series_codes
+                ),
+            )
         )
 
     except BCRPError as exc:
@@ -175,29 +252,38 @@ async def process_bcrp(
             ),
         ) from exc
 
-    GENERATED_FILES[file_id] = output_path
+    GENERATED_FILES[
+        file_id
+    ] = output_path
 
     missing_values = sum(
         1
-        for row in result.flattened.rows
+        for row
+        in result.flattened.rows
         if row.value is None
     )
 
     expected_rows = (
-        result.api_result.series_count
-        * result.api_result.period_count
+        result.api_result
+        .series_count
+        * result.api_result
+        .period_count
     )
 
     validation_status = (
         "OK"
-        if expected_rows
-        == result.flattened.row_count
+        if (
+            expected_rows
+            == result.flattened.row_count
+        )
         else "ERROR"
     )
 
     return {
         "status": "completed",
-        "source": result.dataset.source,
+        "source": (
+            result.dataset.source
+        ),
         "dataset_name": (
             result.dataset.dataset_name
         ),
@@ -205,38 +291,53 @@ async def process_bcrp(
             result.dataset.frequency
         ),
         "series_count": (
-            result.api_result.series_count
+            result.api_result
+            .series_count
         ),
         "selected_series_codes": (
-            result.api_result.requested_codes
+            result.api_result
+            .requested_codes
         ),
         "batch_count": (
-            result.api_result.batch_count
+            result.api_result
+            .batch_count
         ),
         "period_count": (
-            result.api_result.period_count
+            result.api_result
+            .period_count
         ),
         "flattened_rows": (
-            result.flattened.row_count
+            result.flattened
+            .row_count
         ),
         "range": {
-            "start": result.start_period,
-            "end": result.end_period,
+            "start": (
+                result.start_period
+            ),
+            "end": (
+                result.end_period
+            ),
         },
         "validation": {
-            "expected_rows": expected_rows,
+            "expected_rows": (
+                expected_rows
+            ),
             "obtained_rows": (
-                result.flattened.row_count
+                result.flattened
+                .row_count
             ),
             "missing_values": (
                 missing_values
             ),
-            "status": validation_status,
+            "status": (
+                validation_status
+            ),
         },
         "file": {
             "id": file_id,
             "download_url": (
-                f"/api/bcrp/files/{file_id}"
+                "/api/bcrp/files/"
+                f"{file_id}"
             ),
         },
     }
@@ -251,12 +352,18 @@ async def download_bcrp_file(
     la ejecución actual del servidor.
     """
 
-    path = GENERATED_FILES.get(file_id)
+    path = (
+        GENERATED_FILES.get(
+            file_id
+        )
+    )
 
     if path is None:
         raise HTTPException(
             status_code=404,
-            detail="Archivo no encontrado.",
+            detail=(
+                "Archivo no encontrado."
+            ),
         )
 
     if not path.exists():
@@ -268,15 +375,20 @@ async def download_bcrp_file(
         raise HTTPException(
             status_code=404,
             detail=(
-                "El archivo ya no está disponible."
+                "El archivo ya no "
+                "está disponible."
             ),
         )
 
     return FileResponse(
         path=path,
-        filename="resultado_bcrp.xlsx",
+        filename=(
+            "resultado_bcrp.xlsx"
+        ),
         media_type=(
-            "application/vnd.openxmlformats-"
-            "officedocument.spreadsheetml.sheet"
+            "application/"
+            "vnd.openxmlformats-"
+            "officedocument."
+            "spreadsheetml.sheet"
         ),
     )

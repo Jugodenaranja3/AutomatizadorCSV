@@ -3,6 +3,37 @@ import type { FormEvent } from 'react'
 
 import './App.css'
 
+type FrequencyOption = {
+  key: string
+  label: string
+  url: string
+  is_current: boolean
+}
+
+type FrequencyResponse = {
+  source: string
+  source_url: string
+  current_frequency: string
+  frequencies: FrequencyOption[]
+}
+
+type DatasetOption = {
+  name: string
+  series_count: number
+  url: string
+  frequency: string
+}
+
+type DatasetDiscoveryResponse = {
+  source: string
+  source_url: string
+  category_name: string
+  frequency: string
+  category_series_count: number | null
+  dataset_count: number
+  datasets: DatasetOption[]
+}
+
 type BCRPSeries = {
   code: string
   name: string
@@ -59,28 +90,66 @@ type SelectedRange = {
   end: string
 }
 
-const API_BASE_URL = 'http://127.0.0.1:8000'
+const API_BASE_URL =
+  'http://127.0.0.1:8000'
 
-function apiPeriodToMonthInput(
+function normalizeUrl(
+  value: string,
+): string {
+  return value
+    .trim()
+    .replace(/\/+$/, '')
+}
+
+function isSupportedFrequency(
+  frequency: string,
+): boolean {
+  return (
+    frequency === 'mensual' ||
+    frequency === 'anual'
+  )
+}
+
+function apiPeriodToInput(
   period: string | null,
+  frequency: string,
 ): string {
   if (!period) {
     return ''
   }
 
-  const [year, month] = period.split('-')
+  if (frequency === 'anual') {
+    return period
+  }
 
-  return `${year}-${String(
-    Number(month),
-  ).padStart(2, '0')}`
+  if (frequency === 'mensual') {
+    const [year, month] =
+      period.split('-')
+
+    return `${year}-${String(
+      Number(month),
+    ).padStart(2, '0')}`
+  }
+
+  return period
 }
 
-function monthInputToApiPeriod(
+function inputPeriodToApi(
   value: string,
+  frequency: string,
 ): string {
-  const [year, month] = value.split('-')
+  if (frequency === 'anual') {
+    return value
+  }
 
-  return `${year}-${Number(month)}`
+  if (frequency === 'mensual') {
+    const [year, month] =
+      value.split('-')
+
+    return `${year}-${Number(month)}`
+  }
+
+  return value
 }
 
 function getSelectedRange(
@@ -88,30 +157,39 @@ function getSelectedRange(
   selectedCodes: string[],
 ): SelectedRange {
   const selectedSeries =
-    dataset.series.filter((series) =>
-      selectedCodes.includes(series.code),
+    dataset.series.filter(
+      (series) =>
+        selectedCodes.includes(
+          series.code,
+        ),
     )
 
-  if (selectedSeries.length === 0) {
+  if (
+    selectedSeries.length === 0
+  ) {
     return {
       start: '',
       end: '',
     }
   }
 
-  const starts = selectedSeries.map(
-    (series) =>
-      apiPeriodToMonthInput(
-        series.api_start_period,
-      ),
-  )
+  const starts =
+    selectedSeries.map(
+      (series) =>
+        apiPeriodToInput(
+          series.api_start_period,
+          dataset.frequency,
+        ),
+    )
 
-  const ends = selectedSeries.map(
-    (series) =>
-      apiPeriodToMonthInput(
-        series.api_end_period,
-      ),
-  )
+  const ends =
+    selectedSeries.map(
+      (series) =>
+        apiPeriodToInput(
+          series.api_end_period,
+          dataset.frequency,
+        ),
+    )
 
   return {
     start: starts.reduce(
@@ -129,15 +207,73 @@ function getSelectedRange(
   }
 }
 
-function App() {
-  const [url, setUrl] = useState(
-    'https://estadisticas.bcrp.gob.pe/estadisticas/series/mensuales/tasas-de-interes-m',
+async function postJson<T>(
+  path: string,
+  payload: object,
+): Promise<T> {
+  const response = await fetch(
+    `${API_BASE_URL}${path}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type':
+          'application/json',
+      },
+      body: JSON.stringify(
+        payload,
+      ),
+    },
   )
 
-  const [dataset, setDataset] =
-    useState<AnalyzeResponse | null>(
-      null,
+  const body =
+    await response.json()
+
+  if (!response.ok) {
+    throw new Error(
+      body.detail ??
+        'No fue posible completar la operación.',
     )
+  }
+
+  return body as T
+}
+
+function App() {
+  const [url, setUrl] =
+    useState(
+      'https://estadisticas.bcrp.gob.pe/estadisticas/series/mensuales/tasas-de-interes-m',
+    )
+
+  const [
+    frequencyDiscovery,
+    setFrequencyDiscovery,
+  ] =
+    useState<
+      FrequencyResponse | null
+    >(null)
+
+  const [
+    datasetDiscovery,
+    setDatasetDiscovery,
+  ] =
+    useState<
+      DatasetDiscoveryResponse | null
+    >(null)
+
+  const [
+    selectedFrequency,
+    setSelectedFrequency,
+  ] = useState('')
+
+  const [
+    selectedDatasetUrl,
+    setSelectedDatasetUrl,
+  ] = useState('')
+
+  const [dataset, setDataset] =
+    useState<
+      AnalyzeResponse | null
+    >(null)
 
   const [
     selectedSeriesCodes,
@@ -145,11 +281,14 @@ function App() {
   ] = useState<string[]>([])
 
   const [result, setResult] =
-    useState<ProcessResponse | null>(
-      null,
-    )
+    useState<
+      ProcessResponse | null
+    >(null)
 
-  const [rangeMode, setRangeMode] =
+  const [
+    rangeMode,
+    setRangeMode,
+  ] =
     useState<RangeMode>('full')
 
   const [
@@ -162,162 +301,456 @@ function App() {
     setEndPeriod,
   ] = useState('')
 
-  const [analyzing, setAnalyzing] =
-    useState(false)
+  const [
+    discovering,
+    setDiscovering,
+  ] = useState(false)
 
-  const [processing, setProcessing] =
-    useState(false)
+  const [
+    loadingDatasets,
+    setLoadingDatasets,
+  ] = useState(false)
+
+  const [
+    analyzing,
+    setAnalyzing,
+  ] = useState(false)
+
+  const [
+    processing,
+    setProcessing,
+  ] = useState(false)
 
   const [error, setError] =
     useState('')
 
-  const analyze = async (
-    event: FormEvent,
-  ) => {
-    event.preventDefault()
-
-    setAnalyzing(true)
-    setError('')
+  const resetDatasetState = () => {
     setDataset(null)
     setResult(null)
     setSelectedSeriesCodes([])
-
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/api/bcrp/analyze`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type':
-              'application/json',
-          },
-          body: JSON.stringify({
-            url: url.trim(),
-          }),
-        },
-      )
-
-      const body =
-        await response.json()
-
-      if (!response.ok) {
-        throw new Error(
-          body.detail ??
-            'No fue posible analizar el recurso.',
-        )
-      }
-
-      const analyzed =
-        body as AnalyzeResponse
-
-      const allCodes =
-        analyzed.series.map(
-          (series) => series.code,
-        )
-
-      setDataset(analyzed)
-
-      setSelectedSeriesCodes(
-        allCodes,
-      )
-
-      setStartPeriod(
-        apiPeriodToMonthInput(
-          analyzed.available_range.start,
-        ),
-      )
-
-      setEndPeriod(
-        apiPeriodToMonthInput(
-          analyzed.available_range.end,
-        ),
-      )
-
-      setRangeMode('full')
-    } catch (err) {
-      if (err instanceof Error) {
-        setError(err.message)
-      } else {
-        setError(
-          'Ocurrió un error inesperado.',
-        )
-      }
-    } finally {
-      setAnalyzing(false)
-    }
+    setStartPeriod('')
+    setEndPeriod('')
+    setRangeMode('full')
   }
 
-  const updateSeriesSelection = (
-    nextCodes: string[],
-  ) => {
-    if (!dataset) {
-      return
+  const analyzeDataset =
+    async (
+      datasetUrl: string,
+    ) => {
+      setAnalyzing(true)
+      setError('')
+      setResult(null)
+
+      try {
+        const analyzed =
+          await postJson<
+            AnalyzeResponse
+          >(
+            '/api/bcrp/analyze',
+            {
+              url: datasetUrl,
+            },
+          )
+
+        const allCodes =
+          analyzed.series.map(
+            (series) =>
+              series.code,
+          )
+
+        setDataset(
+          analyzed,
+        )
+
+        setSelectedSeriesCodes(
+          allCodes,
+        )
+
+        setStartPeriod(
+          apiPeriodToInput(
+            analyzed
+              .available_range
+              .start,
+            analyzed.frequency,
+          ),
+        )
+
+        setEndPeriod(
+          apiPeriodToInput(
+            analyzed
+              .available_range
+              .end,
+            analyzed.frequency,
+          ),
+        )
+
+        setRangeMode('full')
+      } catch (err) {
+        setDataset(null)
+        setSelectedSeriesCodes(
+          [],
+        )
+
+        if (
+          err instanceof Error
+        ) {
+          setError(
+            err.message,
+          )
+        } else {
+          setError(
+            'Ocurrió un error inesperado.',
+          )
+        }
+      } finally {
+        setAnalyzing(false)
+      }
     }
 
-    setSelectedSeriesCodes(
-      nextCodes,
-    )
+  const loadDatasets =
+    async (
+      option: FrequencyOption,
+      preferredUrl?: string,
+    ) => {
+      setLoadingDatasets(true)
+      setError('')
+      setDatasetDiscovery(
+        null,
+      )
+      setSelectedDatasetUrl(
+        '',
+      )
+      resetDatasetState()
 
-    setResult(null)
-    setError('')
+      try {
+        const discovered =
+          await postJson<
+            DatasetDiscoveryResponse
+          >(
+            '/api/bcrp/datasets',
+            {
+              url: option.url,
+            },
+          )
 
-    if (nextCodes.length === 0) {
-      return
+        setDatasetDiscovery(
+          discovered,
+        )
+
+        const preferred =
+          preferredUrl
+            ? normalizeUrl(
+                preferredUrl,
+              )
+            : null
+
+        const matchingDataset =
+          preferred
+            ? discovered.datasets.find(
+                (item) =>
+                  normalizeUrl(
+                    item.url,
+                  ) ===
+                  preferred,
+              )
+            : undefined
+
+        const automaticDataset =
+          matchingDataset ??
+          (
+            discovered
+              .datasets.length === 1
+              ? discovered
+                  .datasets[0]
+              : undefined
+          )
+
+        if (
+          automaticDataset
+        ) {
+          setSelectedDatasetUrl(
+            automaticDataset.url,
+          )
+
+          await analyzeDataset(
+            automaticDataset.url,
+          )
+        }
+      } catch (err) {
+        if (
+          err instanceof Error
+        ) {
+          setError(
+            err.message,
+          )
+        } else {
+          setError(
+            'Ocurrió un error inesperado.',
+          )
+        }
+      } finally {
+        setLoadingDatasets(
+          false,
+        )
+      }
     }
 
-    const nextRange =
-      getSelectedRange(
-        dataset,
+  const discoverSource =
+    async (
+      event: FormEvent,
+    ) => {
+      event.preventDefault()
+
+      setDiscovering(true)
+      setError('')
+      setFrequencyDiscovery(
+        null,
+      )
+      setDatasetDiscovery(
+        null,
+      )
+      setSelectedFrequency(
+        '',
+      )
+      setSelectedDatasetUrl(
+        '',
+      )
+      resetDatasetState()
+
+      try {
+        const sourceUrl =
+          url.trim()
+
+        const discovered =
+          await postJson<
+            FrequencyResponse
+          >(
+            '/api/bcrp/frequencies',
+            {
+              url: sourceUrl,
+            },
+          )
+
+        setFrequencyDiscovery(
+          discovered,
+        )
+
+        const current =
+          discovered
+            .frequencies
+            .find(
+              (item) =>
+                item.is_current &&
+                isSupportedFrequency(
+                  item.key,
+                ),
+            )
+
+        const firstSupported =
+          discovered
+            .frequencies
+            .find(
+              (item) =>
+                isSupportedFrequency(
+                  item.key,
+                ),
+            )
+
+        const initial =
+          current ??
+          firstSupported
+
+        if (!initial) {
+          throw new Error(
+            'El recurso no contiene una frecuencia compatible. Actualmente se soportan mensual y anual.',
+          )
+        }
+
+        setSelectedFrequency(
+          initial.key,
+        )
+
+        await loadDatasets(
+          initial,
+          initial.key ===
+            discovered
+              .current_frequency
+            ? sourceUrl
+            : undefined,
+        )
+      } catch (err) {
+        if (
+          err instanceof Error
+        ) {
+          setError(
+            err.message,
+          )
+        } else {
+          setError(
+            'Ocurrió un error inesperado.',
+          )
+        }
+      } finally {
+        setDiscovering(
+          false,
+        )
+      }
+    }
+
+  const changeFrequency =
+    async (
+      option: FrequencyOption,
+    ) => {
+      if (
+        !isSupportedFrequency(
+          option.key,
+        )
+      ) {
+        return
+      }
+
+      if (
+        option.key ===
+        selectedFrequency
+      ) {
+        return
+      }
+
+      setSelectedFrequency(
+        option.key,
+      )
+
+      const preferredUrl =
+        frequencyDiscovery &&
+        option.key ===
+          frequencyDiscovery
+            .current_frequency
+          ? url.trim()
+          : undefined
+
+      await loadDatasets(
+        option,
+        preferredUrl,
+      )
+    }
+
+  const changeDataset =
+    async (
+      datasetUrl: string,
+    ) => {
+      setSelectedDatasetUrl(
+        datasetUrl,
+      )
+
+      resetDatasetState()
+
+      if (!datasetUrl) {
+        return
+      }
+
+      await analyzeDataset(
+        datasetUrl,
+      )
+    }
+
+  const updateSeriesSelection =
+    (
+      nextCodes: string[],
+    ) => {
+      if (!dataset) {
+        return
+      }
+
+      setSelectedSeriesCodes(
         nextCodes,
       )
 
-    setStartPeriod((current) => {
+      setResult(null)
+      setError('')
+
       if (
-        !current ||
-        current < nextRange.start ||
-        current > nextRange.end
+        nextCodes.length ===
+        0
       ) {
-        return nextRange.start
+        setStartPeriod('')
+        setEndPeriod('')
+        return
       }
 
-      return current
-    })
+      const nextRange =
+        getSelectedRange(
+          dataset,
+          nextCodes,
+        )
 
-    setEndPeriod((current) => {
-      if (
-        !current ||
-        current < nextRange.start ||
-        current > nextRange.end
-      ) {
-        return nextRange.end
-      }
+      setStartPeriod(
+        (current) => {
+          if (
+            !current ||
+            current <
+              nextRange.start ||
+            current >
+              nextRange.end
+          ) {
+            return (
+              nextRange.start
+            )
+          }
 
-      return current
-    })
-  }
+          return current
+        },
+      )
+
+      setEndPeriod(
+        (current) => {
+          if (
+            !current ||
+            current <
+              nextRange.start ||
+            current >
+              nextRange.end
+          ) {
+            return (
+              nextRange.end
+            )
+          }
+
+          return current
+        },
+      )
+    }
 
   const allSeriesSelected =
     dataset !== null &&
-    dataset.series.length > 0 &&
-    selectedSeriesCodes.length ===
+    dataset.series.length >
+      0 &&
+    selectedSeriesCodes
+      .length ===
       dataset.series.length
 
-  const toggleAllSeries = () => {
-    if (!dataset) {
-      return
-    }
+  const toggleAllSeries =
+    () => {
+      if (!dataset) {
+        return
+      }
 
-    if (allSeriesSelected) {
-      updateSeriesSelection([])
-      return
-    }
+      if (
+        allSeriesSelected
+      ) {
+        updateSeriesSelection(
+          [],
+        )
 
-    updateSeriesSelection(
-      dataset.series.map(
-        (series) => series.code,
-      ),
-    )
-  }
+        return
+      }
+
+      updateSeriesSelection(
+        dataset.series.map(
+          (series) =>
+            series.code,
+        ),
+      )
+    }
 
   const toggleSeries = (
     code: string,
@@ -327,14 +760,16 @@ function App() {
         code,
       )
 
-    const nextCodes = isSelected
-      ? selectedSeriesCodes.filter(
-          (item) => item !== code,
-        )
-      : [
-          ...selectedSeriesCodes,
-          code,
-        ]
+    const nextCodes =
+      isSelected
+        ? selectedSeriesCodes.filter(
+            (item) =>
+              item !== code,
+          )
+        : [
+            ...selectedSeriesCodes,
+            code,
+          ]
 
     updateSeriesSelection(
       nextCodes,
@@ -352,27 +787,45 @@ function App() {
           end: '',
         }
 
-  const changeRangeMode = (
-    mode: RangeMode,
-  ) => {
-    setRangeMode(mode)
-    setResult(null)
-    setError('')
+  const displaySelectedPeriod =
+    (
+      value: string,
+    ) => {
+      if (
+        !dataset ||
+        !value
+      ) {
+        return '—'
+      }
 
-    if (
-      mode === 'custom' &&
-      selectedRange.start &&
-      selectedRange.end
-    ) {
-      setStartPeriod(
-        selectedRange.start,
-      )
-
-      setEndPeriod(
-        selectedRange.end,
+      return inputPeriodToApi(
+        value,
+        dataset.frequency,
       )
     }
-  }
+
+  const changeRangeMode =
+    (
+      mode: RangeMode,
+    ) => {
+      setRangeMode(mode)
+      setResult(null)
+      setError('')
+
+      if (
+        mode === 'custom' &&
+        selectedRange.start &&
+        selectedRange.end
+      ) {
+        setStartPeriod(
+          selectedRange.start,
+        )
+
+        setEndPeriod(
+          selectedRange.end,
+        )
+      }
+    }
 
   const processDataset =
     async () => {
@@ -386,8 +839,8 @@ function App() {
 
       try {
         if (
-          selectedSeriesCodes.length ===
-          0
+          selectedSeriesCodes
+            .length === 0
         ) {
           throw new Error(
             'Selecciona al menos una serie.',
@@ -395,9 +848,12 @@ function App() {
         }
 
         if (
-          rangeMode === 'custom' &&
-          (!startPeriod ||
-            !endPeriod)
+          rangeMode ===
+            'custom' &&
+          (
+            !startPeriod ||
+            !endPeriod
+          )
         ) {
           throw new Error(
             'Selecciona el periodo inicial y final.',
@@ -405,8 +861,10 @@ function App() {
         }
 
         if (
-          rangeMode === 'custom' &&
-          startPeriod > endPeriod
+          rangeMode ===
+            'custom' &&
+          startPeriod >
+            endPeriod
         ) {
           throw new Error(
             'El periodo inicial no puede ser posterior al periodo final.',
@@ -414,26 +872,28 @@ function App() {
         }
 
         if (
-          rangeMode === 'custom' &&
+          rangeMode ===
+            'custom' &&
           selectedRange.start &&
           startPeriod <
             selectedRange.start
         ) {
           throw new Error(
-            `El periodo inicial debe ser igual o posterior a ${monthInputToApiPeriod(
+            `El periodo inicial debe ser igual o posterior a ${displaySelectedPeriod(
               selectedRange.start,
             )}.`,
           )
         }
 
         if (
-          rangeMode === 'custom' &&
+          rangeMode ===
+            'custom' &&
           selectedRange.end &&
           endPeriod >
             selectedRange.end
         ) {
           throw new Error(
-            `El periodo final debe ser igual o anterior a ${monthInputToApiPeriod(
+            `El periodo final debe ser igual o anterior a ${displaySelectedPeriod(
               selectedRange.end,
             )}.`,
           )
@@ -443,59 +903,53 @@ function App() {
           rangeMode === 'full'
             ? {
                 url:
-                  dataset.source_url,
-                start_period: null,
-                end_period: null,
+                  dataset
+                    .source_url,
+                start_period:
+                  null,
+                end_period:
+                  null,
                 series_codes:
                   selectedSeriesCodes,
               }
             : {
                 url:
-                  dataset.source_url,
+                  dataset
+                    .source_url,
                 start_period:
-                  monthInputToApiPeriod(
+                  inputPeriodToApi(
                     startPeriod,
+                    dataset
+                      .frequency,
                   ),
                 end_period:
-                  monthInputToApiPeriod(
+                  inputPeriodToApi(
                     endPeriod,
+                    dataset
+                      .frequency,
                   ),
                 series_codes:
                   selectedSeriesCodes,
               }
 
-        const response =
-          await fetch(
-            `${API_BASE_URL}/api/bcrp/process`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type':
-                  'application/json',
-              },
-              body:
-                JSON.stringify(
-                  payload,
-                ),
-            },
+        const processed =
+          await postJson<
+            ProcessResponse
+          >(
+            '/api/bcrp/process',
+            payload,
           )
-
-        const body =
-          await response.json()
-
-        if (!response.ok) {
-          throw new Error(
-            body.detail ??
-              'No fue posible procesar el recurso.',
-          )
-        }
 
         setResult(
-          body as ProcessResponse,
+          processed,
         )
       } catch (err) {
-        if (err instanceof Error) {
-          setError(err.message)
+        if (
+          err instanceof Error
+        ) {
+          setError(
+            err.message,
+          )
         } else {
           setError(
             'Ocurrió un error inesperado.',
@@ -506,9 +960,18 @@ function App() {
       }
     }
 
-  const downloadUrl = result
-    ? `${API_BASE_URL}${result.file.download_url}`
-    : ''
+  const downloadUrl =
+    result
+      ? `${API_BASE_URL}${result.file.download_url}`
+      : ''
+
+  const selectedFrequencyOption =
+    frequencyDiscovery
+      ?.frequencies.find(
+        (item) =>
+          item.key ===
+          selectedFrequency,
+      )
 
   return (
     <main className="app">
@@ -524,14 +987,14 @@ function App() {
             </strong>
 
             <span>
-              Procesamiento de datasets
-              estadísticos
+              Procesamiento de
+              datasets estadísticos
             </span>
           </div>
         </div>
 
         <div className="source-badge">
-          BCRP MVP
+          BCRP
         </div>
       </header>
 
@@ -542,26 +1005,29 @@ function App() {
           </span>
 
           <h1>
-            Convierte datasets del BCRP
-            en información lista para usar.
+            BCRPData a formato
+            aplanado y listo para usar.
           </h1>
 
           <p>
-            Ingresa la URL de un recurso
-            de BCRPData. El sistema
-            detectará sus series,
-            frecuencia y periodo
-            disponible antes de
-            procesarlo.
+            Ingresa una URL de
+            BCRPData. El sistema
+            descubre sus frecuencias,
+            datasets, series y
+            periodos antes de
+            descargar y aplanar los
+            datos.
           </p>
         </div>
 
         <form
           className="analyze-card"
-          onSubmit={analyze}
+          onSubmit={
+            discoverSource
+          }
         >
           <label htmlFor="url">
-            URL del recurso BCRP
+            URL BCRP
           </label>
 
           <div className="input-row">
@@ -569,9 +1035,12 @@ function App() {
               id="url"
               type="url"
               value={url}
-              onChange={(event) =>
+              onChange={(
+                event,
+              ) =>
                 setUrl(
-                  event.target.value,
+                  event.target
+                    .value,
                 )
               }
               placeholder="https://estadisticas.bcrp.gob.pe/..."
@@ -580,18 +1049,20 @@ function App() {
 
             <button
               type="submit"
-              disabled={analyzing}
+              disabled={
+                discovering
+              }
             >
-              {analyzing
-                ? 'Analizando...'
-                : 'Analizar recurso'}
+              {discovering
+                ? 'Explorando...'
+                : 'Explorar recurso'}
             </button>
           </div>
 
           <p className="helper">
-            El MVP actual procesa
-            recursos mensuales de
-            BCRPData.
+            Procesamiento habilitado
+            actualmente para frecuencias
+            mensuales y anuales.
           </p>
         </form>
       </section>
@@ -603,7 +1074,286 @@ function App() {
             operación
           </strong>
 
-          <span>{error}</span>
+          <span>
+            {error}
+          </span>
+        </section>
+      )}
+
+      {frequencyDiscovery && (
+        <section className="navigator">
+          <div className="navigator-heading">
+            <div>
+              <span className="eyebrow">
+                DESCUBRIMIENTO BCRP
+              </span>
+
+              <h2>
+                Selecciona la fuente
+                exacta que deseas
+                procesar
+              </h2>
+
+              <p>
+                Las opciones provienen de
+                la navegación real de
+                BCRPData.
+              </p>
+            </div>
+          </div>
+
+          <div className="navigator-block">
+            <div className="step-heading">
+              <span className="step-number">
+                1
+              </span>
+
+              <div>
+                <strong>
+                  Frecuencia
+                </strong>
+
+                <span>
+                  Selecciona la
+                  periodicidad disponible.
+                </span>
+              </div>
+            </div>
+
+            <div className="frequency-grid">
+              {frequencyDiscovery
+                .frequencies.map(
+                  (option) => {
+                    const supported =
+                      isSupportedFrequency(
+                        option.key,
+                      )
+
+                    const active =
+                      selectedFrequency ===
+                      option.key
+
+                    return (
+                      <button
+                        key={
+                          option.key
+                        }
+                        type="button"
+                        className={[
+                          'frequency-card',
+                          active
+                            ? 'active'
+                            : '',
+                          !supported
+                            ? 'disabled'
+                            : '',
+                        ]
+                          .filter(
+                            Boolean,
+                          )
+                          .join(' ')}
+                        disabled={
+                          !supported ||
+                          loadingDatasets
+                        }
+                        onClick={() =>
+                          changeFrequency(
+                            option,
+                          )
+                        }
+                      >
+                        <span className="frequency-label">
+                          {
+                            option.label
+                          }
+                        </span>
+
+                        <span className="frequency-state">
+                          {supported
+                            ? active
+                              ? 'Seleccionada'
+                              : 'Disponible'
+                            : 'Próximamente'}
+                        </span>
+
+                        {option.is_current && (
+                          <small>
+                            Frecuencia de
+                            la URL original
+                          </small>
+                        )}
+                      </button>
+                    )
+                  },
+                )}
+            </div>
+          </div>
+
+          <div className="navigator-block">
+            <div className="step-heading">
+              <span className="step-number">
+                2
+              </span>
+
+              <div>
+                <strong>
+                  Dataset / variante
+                </strong>
+
+                <span>
+                  Elige el conjunto
+                  estadístico dentro de
+                  la frecuencia.
+                </span>
+              </div>
+            </div>
+
+            {loadingDatasets ? (
+              <div className="inline-loading">
+                <div className="spinner" />
+
+                <span>
+                  Buscando datasets
+                  disponibles...
+                </span>
+              </div>
+            ) : datasetDiscovery ? (
+              <>
+                <div className="category-summary">
+                  <div>
+                    <span>
+                      Categoría
+                    </span>
+
+                    <strong>
+                      {
+                        datasetDiscovery
+                          .category_name
+                      }
+                    </strong>
+                  </div>
+
+                  <div>
+                    <span>
+                      Frecuencia
+                    </span>
+
+                    <strong className="capitalize">
+                      {
+                        datasetDiscovery
+                          .frequency
+                      }
+                    </strong>
+                  </div>
+
+                  <div>
+                    <span>
+                      Datasets
+                    </span>
+
+                    <strong>
+                      {
+                        datasetDiscovery
+                          .dataset_count
+                      }
+                    </strong>
+                  </div>
+
+                  <div>
+                    <span>
+                      Series de categoría
+                    </span>
+
+                    <strong>
+                      {
+                        datasetDiscovery
+                          .category_series_count ??
+                        '—'
+                      }
+                    </strong>
+                  </div>
+                </div>
+
+                <label className="dataset-select-label">
+                  Dataset a procesar
+
+                  <select
+                    value={
+                      selectedDatasetUrl
+                    }
+                    onChange={(
+                      event,
+                    ) =>
+                      changeDataset(
+                        event.target
+                          .value,
+                      )
+                    }
+                    disabled={
+                      analyzing
+                    }
+                  >
+                    <option value="">
+                      Selecciona un
+                      dataset
+                    </option>
+
+                    {datasetDiscovery
+                      .datasets.map(
+                        (item) => (
+                          <option
+                            key={
+                              item.url
+                            }
+                            value={
+                              item.url
+                            }
+                          >
+                            {item.name}
+                            {' — '}
+                            {
+                              item.series_count
+                            }
+                            {' series'}
+                          </option>
+                        ),
+                      )}
+                  </select>
+                </label>
+              </>
+            ) : (
+              <p className="empty-state">
+                Selecciona una frecuencia
+                para cargar sus datasets.
+              </p>
+            )}
+
+            {analyzing && (
+              <div className="inline-loading">
+                <div className="spinner" />
+
+                <span>
+                  Analizando las series del
+                  dataset seleccionado...
+                </span>
+              </div>
+            )}
+          </div>
+
+          {selectedFrequencyOption && (
+            <div className="source-path">
+              <span>
+                Frecuencia seleccionada
+              </span>
+
+              <strong>
+                {
+                  selectedFrequencyOption
+                    .label
+                }
+              </strong>
+            </div>
+          )}
         </section>
       )}
 
@@ -612,22 +1362,26 @@ function App() {
           <div className="section-heading">
             <div>
               <span className="eyebrow">
-                RECURSO DETECTADO
+                DATASET DETECTADO
               </span>
 
               <h2>
-                {dataset.dataset_name}
+                {
+                  dataset.dataset_name
+                }
               </h2>
             </div>
 
             <span className="status">
-              Analizado correctamente
+              Listo para procesar
             </span>
           </div>
 
           <div className="summary-grid">
             <article className="summary-card">
-              <span>Fuente</span>
+              <span>
+                Fuente
+              </span>
 
               <strong>
                 {dataset.source}
@@ -640,7 +1394,9 @@ function App() {
               </span>
 
               <strong className="capitalize">
-                {dataset.frequency}
+                {
+                  dataset.frequency
+                }
               </strong>
             </article>
 
@@ -650,7 +1406,9 @@ function App() {
               </span>
 
               <strong>
-                {dataset.series_count}
+                {
+                  dataset.series_count
+                }
               </strong>
             </article>
 
@@ -660,11 +1418,19 @@ function App() {
               </span>
 
               <strong>
-                {dataset.available_range.start ??
-                  '—'}
+                {
+                  dataset
+                    .available_range
+                    .start ??
+                  '—'
+                }
                 {' → '}
-                {dataset.available_range.end ??
-                  '—'}
+                {
+                  dataset
+                    .available_range
+                    .end ??
+                  '—'
+                }
               </strong>
             </article>
           </div>
@@ -677,9 +1443,9 @@ function App() {
                 </h3>
 
                 <p>
-                  Selecciona únicamente
-                  las series que deseas
-                  descargar y aplanar.
+                  Puedes procesar una,
+                  varias o todas las
+                  series.
                 </p>
               </div>
 
@@ -710,11 +1476,13 @@ function App() {
 
               <strong>
                 {
-                  selectedSeriesCodes.length
+                  selectedSeriesCodes
+                    .length
                 }{' '}
                 de{' '}
                 {
-                  dataset.series.length
+                  dataset.series
+                    .length
                 }{' '}
                 seleccionadas
               </strong>
@@ -728,13 +1496,21 @@ function App() {
                       Seleccionar
                     </th>
 
-                    <th>Código</th>
+                    <th>
+                      Código
+                    </th>
 
-                    <th>Serie</th>
+                    <th>
+                      Serie
+                    </th>
 
-                    <th>Desde</th>
+                    <th>
+                      Desde
+                    </th>
 
-                    <th>Hasta</th>
+                    <th>
+                      Hasta
+                    </th>
 
                     <th>
                       Última actualización
@@ -811,14 +1587,13 @@ function App() {
                 </span>
 
                 <h3>
-                  Selecciona el periodo
-                  que deseas aplanar
+                  Define el periodo
                 </h3>
 
                 <p>
-                  El rango disponible se
-                  recalcula según las
-                  series seleccionadas.
+                  El rango se recalcula
+                  automáticamente según
+                  las series seleccionadas.
                 </p>
               </div>
             </div>
@@ -831,7 +1606,8 @@ function App() {
 
                 <strong>
                   {
-                    selectedSeriesCodes.length
+                    selectedSeriesCodes
+                      .length
                   }
                 </strong>
               </div>
@@ -842,17 +1618,13 @@ function App() {
                 </span>
 
                 <strong>
-                  {selectedRange.start
-                    ? monthInputToApiPeriod(
-                        selectedRange.start,
-                      )
-                    : '—'}
+                  {displaySelectedPeriod(
+                    selectedRange.start,
+                  )}
                   {' → '}
-                  {selectedRange.end
-                    ? monthInputToApiPeriod(
-                        selectedRange.end,
-                      )
-                    : '—'}
+                  {displaySelectedPeriod(
+                    selectedRange.end,
+                  )}
                 </strong>
               </div>
             </div>
@@ -860,7 +1632,8 @@ function App() {
             <div className="range-options">
               <label
                 className={
-                  rangeMode === 'full'
+                  rangeMode ===
+                  'full'
                     ? 'range-option active'
                     : 'range-option'
                 }
@@ -878,8 +1651,8 @@ function App() {
                     )
                   }
                   disabled={
-                    selectedSeriesCodes.length ===
-                    0
+                    selectedSeriesCodes
+                      .length === 0
                   }
                 />
 
@@ -889,24 +1662,21 @@ function App() {
                   </strong>
 
                   <span>
-                    {selectedRange.start
-                      ? monthInputToApiPeriod(
-                          selectedRange.start,
-                        )
-                      : '—'}
+                    {displaySelectedPeriod(
+                      selectedRange.start,
+                    )}
                     {' → '}
-                    {selectedRange.end
-                      ? monthInputToApiPeriod(
-                          selectedRange.end,
-                        )
-                      : '—'}
+                    {displaySelectedPeriod(
+                      selectedRange.end,
+                    )}
                   </span>
                 </div>
               </label>
 
               <label
                 className={
-                  rangeMode === 'custom'
+                  rangeMode ===
+                  'custom'
                     ? 'range-option active'
                     : 'range-option'
                 }
@@ -924,8 +1694,8 @@ function App() {
                     )
                   }
                   disabled={
-                    selectedSeriesCodes.length ===
-                    0
+                    selectedSeriesCodes
+                      .length === 0
                   }
                 />
 
@@ -935,8 +1705,10 @@ function App() {
                   </strong>
 
                   <span>
-                    Seleccionar meses
-                    específicos
+                    {dataset.frequency ===
+                    'anual'
+                      ? 'Seleccionar años'
+                      : 'Seleccionar meses'}
                   </span>
                 </div>
               </label>
@@ -950,26 +1722,69 @@ function App() {
                     Periodo inicial
                   </span>
 
-                  <input
-                    type="month"
-                    value={startPeriod}
-                    min={
-                      selectedRange.start
-                    }
-                    max={
-                      selectedRange.end
-                    }
-                    onChange={(event) =>
-                      setStartPeriod(
-                        event.target
-                          .value,
-                      )
-                    }
-                    disabled={
-                      selectedSeriesCodes.length ===
-                      0
-                    }
-                  />
+                  {dataset.frequency ===
+                  'anual' ? (
+                    <input
+                      type="number"
+                      step="1"
+                      min={
+                        selectedRange.start
+                      }
+                      max={
+                        selectedRange.end
+                      }
+                      value={
+                        startPeriod
+                      }
+                      onChange={(
+                        event,
+                      ) => {
+                        setStartPeriod(
+                          event.target
+                            .value,
+                        )
+
+                        setResult(
+                          null,
+                        )
+                      }}
+                      disabled={
+                        selectedSeriesCodes
+                          .length ===
+                        0
+                      }
+                    />
+                  ) : (
+                    <input
+                      type="month"
+                      min={
+                        selectedRange.start
+                      }
+                      max={
+                        selectedRange.end
+                      }
+                      value={
+                        startPeriod
+                      }
+                      onChange={(
+                        event,
+                      ) => {
+                        setStartPeriod(
+                          event.target
+                            .value,
+                        )
+
+                        setResult(
+                          null,
+                        )
+                      }}
+                      disabled={
+                        selectedSeriesCodes
+                          .length ===
+                        0
+                      }
+                    />
+                  )}
                 </label>
 
                 <div className="date-arrow">
@@ -981,26 +1796,69 @@ function App() {
                     Periodo final
                   </span>
 
-                  <input
-                    type="month"
-                    value={endPeriod}
-                    min={
-                      selectedRange.start
-                    }
-                    max={
-                      selectedRange.end
-                    }
-                    onChange={(event) =>
-                      setEndPeriod(
-                        event.target
-                          .value,
-                      )
-                    }
-                    disabled={
-                      selectedSeriesCodes.length ===
-                      0
-                    }
-                  />
+                  {dataset.frequency ===
+                  'anual' ? (
+                    <input
+                      type="number"
+                      step="1"
+                      min={
+                        selectedRange.start
+                      }
+                      max={
+                        selectedRange.end
+                      }
+                      value={
+                        endPeriod
+                      }
+                      onChange={(
+                        event,
+                      ) => {
+                        setEndPeriod(
+                          event.target
+                            .value,
+                        )
+
+                        setResult(
+                          null,
+                        )
+                      }}
+                      disabled={
+                        selectedSeriesCodes
+                          .length ===
+                        0
+                      }
+                    />
+                  ) : (
+                    <input
+                      type="month"
+                      min={
+                        selectedRange.start
+                      }
+                      max={
+                        selectedRange.end
+                      }
+                      value={
+                        endPeriod
+                      }
+                      onChange={(
+                        event,
+                      ) => {
+                        setEndPeriod(
+                          event.target
+                            .value,
+                        )
+
+                        setResult(
+                          null,
+                        )
+                      }}
+                      disabled={
+                        selectedSeriesCodes
+                          .length ===
+                        0
+                      }
+                    />
+                  )}
                 </label>
               </div>
             )}
@@ -1008,14 +1866,14 @@ function App() {
             <div className="process-actions">
               <div>
                 <strong>
-                  El archivo incluirá
+                  Excel de salida
                 </strong>
 
                 <span>
-                  Original, aplanado,
-                  metadatos y validación
-                  solamente para las
-                  series seleccionadas.
+                  Incluye original BCRP,
+                  aplanado, metadatos y
+                  validación de las series
+                  seleccionadas.
                 </span>
               </div>
 
@@ -1027,14 +1885,14 @@ function App() {
                 }
                 disabled={
                   processing ||
-                  selectedSeriesCodes.length ===
-                    0
+                  selectedSeriesCodes
+                    .length === 0
                 }
               >
                 {processing
                   ? 'Procesando...'
-                  : selectedSeriesCodes.length ===
-                      0
+                  : selectedSeriesCodes
+                        .length === 0
                     ? 'Selecciona una serie'
                     : 'Procesar y aplanar'}
               </button>
@@ -1051,10 +1909,9 @@ function App() {
                 </strong>
 
                 <span>
-                  Consultando BCRP,
-                  consolidando las series
-                  seleccionadas y generando
-                  el Excel...
+                  Consultando la API de
+                  BCRP, consolidando series
+                  y generando el Excel...
                 </span>
               </div>
             </div>
@@ -1069,14 +1926,14 @@ function App() {
                   </span>
 
                   <h3>
-                    Archivo preparado
+                    Archivo generado
                     correctamente
                   </h3>
 
                   <p>
-                    El dataset fue
-                    descargado, aplanado
-                    y validado.
+                    Los datos fueron
+                    descargados, aplanados
+                    y validados.
                   </p>
                 </div>
 
@@ -1144,7 +2001,8 @@ function App() {
                   <strong
                     className={
                       result.validation
-                        .status === 'OK'
+                        .status ===
+                      'OK'
                         ? 'validation-ok'
                         : 'validation-error'
                     }
@@ -1211,10 +2069,9 @@ function App() {
                       result.validation
                         .missing_values
                     }{' '}
-                    valores sin dato. El
-                    sistema no los
-                    reemplazó ni inventó
-                    valores.
+                    valores sin dato. No
+                    fueron reemplazados ni
+                    inventados.
                   </span>
                 </div>
               )}

@@ -63,7 +63,9 @@ class BCRPPipeline:
     """
 
     SUPPORTED_FREQUENCIES = {
+        "diaria",
         "mensual",
+        "trimestral",
         "anual",
     }
 
@@ -102,22 +104,30 @@ class BCRPPipeline:
         period: str,
         *,
         frequency: str,
-    ) -> tuple[int, int]:
+    ) -> tuple[int, ...]:
         """
         Convierte un periodo API
-        a una clave comparable.
+        en una clave comparable.
+
+        Diaria:
+            02-01-2024
+            ↓
+            (2024, 1, 2)
 
         Mensual:
-
-        2024-3
+            2024-3
             ↓
-        (2024, 3)
+            (2024, 3)
+
+        Trimestral:
+            2024-2
+            ↓
+            (2024, 2)
 
         Anual:
-
-        2024
+            2024
             ↓
-        (2024, 0)
+            (2024, 0)
         """
 
         normalized_frequency = (
@@ -126,10 +136,21 @@ class BCRPPipeline:
             .casefold()
         )
 
-        if (
-            normalized_frequency
-            == "mensual"
-        ):
+        if normalized_frequency == "diaria":
+            normalized = (
+                BCRPTimeNormalizer
+                .normalize_daily(
+                    period
+                )
+            )
+
+            return (
+                normalized.year,
+                normalized.month,
+                normalized.date.day,
+            )
+
+        if normalized_frequency == "mensual":
             try:
                 (
                     year_text,
@@ -182,8 +203,59 @@ class BCRPPipeline:
 
         if (
             normalized_frequency
-            == "anual"
+            == "trimestral"
         ):
+            try:
+                (
+                    year_text,
+                    quarter_text,
+                ) = period.split(
+                    "-",
+                    maxsplit=1,
+                )
+
+                year = int(
+                    year_text
+                )
+
+                quarter = int(
+                    quarter_text
+                )
+
+            except (
+                ValueError,
+                AttributeError,
+            ) as exc:
+                raise BCRPError(
+                    "Periodo trimestral "
+                    f"inválido: {period}. "
+                    "El formato esperado "
+                    "es YYYY-Q."
+                ) from exc
+
+            if year < 1:
+                raise BCRPError(
+                    f"Año inválido: "
+                    f"{period}."
+                )
+
+            if (
+                quarter < 1
+                or quarter > 4
+            ):
+                raise BCRPError(
+                    "Trimestre inválido: "
+                    f"{period}. "
+                    "Debe estar entre "
+                    "1 y 4."
+                )
+
+            return (
+                year,
+                quarter,
+            )
+
+        if normalized_frequency == "anual":
             value = period.strip()
 
             if (
@@ -213,8 +285,8 @@ class BCRPPipeline:
             )
 
         raise BCRPError(
-            "El pipeline todavía "
-            "no soporta la frecuencia: "
+            "El pipeline no soporta "
+            "la frecuencia: "
             f"{frequency}."
         )
 
@@ -324,18 +396,25 @@ class BCRPPipeline:
             frequency
         )
 
-        if (
-            resolved_frequency
-            is None
-        ):
-            resolved_frequency = (
-                "mensual"
-                if (
-                    "-"
-                    in available_start
-                )
-                else "anual"
-            )
+        if resolved_frequency is None:
+            if (
+                available_start.count("-")
+                == 2
+            ):
+                resolved_frequency = "diaria"
+
+            elif "-" in available_start:
+                # YYYY-N es ambiguo entre
+                # mensual y trimestral.
+                #
+                # Se conserva mensual como
+                # compatibilidad histórica.
+                # Los flujos nuevos siempre
+                # envían frequency explícitamente.
+                resolved_frequency = "mensual"
+
+            else:
+                resolved_frequency = "anual"
 
         requested_start = (
             cls._parse_period_key(

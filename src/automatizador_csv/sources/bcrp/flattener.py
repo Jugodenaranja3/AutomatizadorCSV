@@ -23,7 +23,9 @@ class BCRPFlattener:
 
     Frecuencias validadas actualmente:
 
+    - diaria;
     - mensual;
+    - trimestral;
     - anual.
 
     Mantiene trazabilidad mediante:
@@ -77,7 +79,9 @@ class BCRPFlattener:
         )
 
         if normalized_frequency not in {
+            "diaria",
             "mensual",
+            "trimestral",
             "anual",
         }:
             raise BCRPParseError(
