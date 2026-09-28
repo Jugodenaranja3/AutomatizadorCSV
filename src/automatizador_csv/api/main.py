@@ -13,6 +13,9 @@ from .bcrp_routes import (
     router as bcrp_router,
 )
 
+from .sbs_routes import (
+    router as sbs_router,
+)
 
 app = FastAPI(
     title="AutomatizadorCSV API",
@@ -59,4 +62,8 @@ app.include_router(
 
 app.include_router(
     bcrp_dataset_router
+)
+
+app.include_router(
+    sbs_router
 )
