@@ -2,6 +2,11 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 
 import './App.css'
+import SBSView from './SBSView'
+
+type ActiveSource =
+  | 'BCRP'
+  | 'SBS'
 
 type FrequencyOption = {
   key: string
@@ -984,6 +989,14 @@ async function postJson<T>(
 }
 
 function App() {
+
+    const [
+    activeSource,
+    setActiveSource,
+  ] = useState<
+    ActiveSource
+  >('BCRP')
+
   const [
     url,
     setUrl,
@@ -1824,6 +1837,23 @@ function App() {
           `${result.file.download_url}`
         )
       : ''
+  if (
+    activeSource ===
+    'SBS'
+  ) {
+    return (
+      <SBSView
+        onSwitchToBcrp={
+          () =>
+            setActiveSource(
+              'BCRP',
+            )
+        }
+      />
+    )
+  }
+
+
 
   const selectedFrequencyOption =
     frequencyDiscovery
@@ -1853,8 +1883,29 @@ function App() {
           </div>
         </div>
 
-        <div className="source-badge">
-          BCRP
+        <div
+          className="source-switcher"
+          aria-label="Fuente de datos"
+        >
+          <button
+            type="button"
+            className="source-tab active"
+          >
+            BCRP
+          </button>
+
+          <button
+            type="button"
+            className="source-tab"
+            onClick={
+              () =>
+                setActiveSource(
+                  'SBS',
+                )
+            }
+          >
+            SBS
+          </button>
         </div>
       </header>
 
@@ -3023,3 +3074,5 @@ function App() {
 }
 
 export default App
+
+
