@@ -110,8 +110,7 @@ type PeriodFieldProps = {
   onChange: (value: string) => void
 }
 
-const API_BASE_URL =
-  'http://127.0.0.1:8000'
+const API_BASE_URL = ''
 
 const SUPPORTED_FREQUENCIES:
   FrequencyKey[] = [
