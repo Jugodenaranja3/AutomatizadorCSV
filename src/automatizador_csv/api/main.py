@@ -1,9 +1,16 @@
-﻿from pathlib import Path
+﻿import base64
+import os
+import secrets
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import (
+    FastAPI,
+    Request,
+)
 from fastapi.middleware.cors import (
     CORSMiddleware,
 )
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .bcrp_dataset_routes import (
@@ -42,6 +49,122 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+APP_USERNAME = os.getenv(
+    "APP_USERNAME"
+)
+
+APP_PASSWORD = os.getenv(
+    "APP_PASSWORD"
+)
+
+
+def unauthorized_response():
+    return JSONResponse(
+        status_code=401,
+        content={
+            "detail": (
+                "Authentication required"
+            )
+        },
+        headers={
+            "WWW-Authenticate": (
+                'Basic realm="AutomatizadorCSV"'
+            )
+        },
+    )
+
+
+@app.middleware("http")
+async def access_control(
+    request: Request,
+    call_next,
+):
+    if request.url.path == "/health":
+        return await call_next(request)
+
+    auth_disabled = (
+        not APP_USERNAME
+        and not APP_PASSWORD
+    )
+
+    if auth_disabled:
+        return await call_next(request)
+
+    auth_misconfigured = (
+        not APP_USERNAME
+        or not APP_PASSWORD
+    )
+
+    if auth_misconfigured:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": (
+                    "Application authentication "
+                    "is misconfigured"
+                )
+            },
+        )
+
+    authorization = request.headers.get(
+        "Authorization",
+        "",
+    )
+
+    if not authorization.startswith(
+        "Basic "
+    ):
+        return unauthorized_response()
+
+    encoded_credentials = (
+        authorization.removeprefix(
+            "Basic "
+        ).strip()
+    )
+
+    try:
+        decoded_credentials = (
+            base64.b64decode(
+                encoded_credentials,
+                validate=True,
+            ).decode("utf-8")
+        )
+
+        username, password = (
+            decoded_credentials.split(
+                ":",
+                1,
+            )
+        )
+    except (
+        ValueError,
+        UnicodeDecodeError,
+    ):
+        return unauthorized_response()
+
+    username_matches = (
+        secrets.compare_digest(
+            username,
+            APP_USERNAME,
+        )
+    )
+
+    password_matches = (
+        secrets.compare_digest(
+            password,
+            APP_PASSWORD,
+        )
+    )
+
+    if not (
+        username_matches
+        and password_matches
+    ):
+        return unauthorized_response()
+
+    return await call_next(request)
 
 
 @app.get("/health")
