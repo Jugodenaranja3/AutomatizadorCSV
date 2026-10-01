@@ -1,18 +1,38 @@
 ﻿from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+import json
+
+from dataclasses import (
+    dataclass,
+)
+from datetime import (
+    date,
+    timedelta,
+)
+from decimal import (
+    Decimal,
+    InvalidOperation,
+)
 
 import httpx
 
 from .exceptions import (
     BCRPApiError,
     BCRPApiResponseError,
+    BCRPParseError,
     BCRPRequestError,
+)
+from .results_html_parser import (
+    BCRPDailyResultsParser,
 )
 from .models import (
     BCRPApiPeriod,
     BCRPApiResult,
     BCRPApiSeries,
+)
+from .time_normalizer import (
+    BCRPTimeNormalizer,
 )
 
 
@@ -45,10 +65,566 @@ class BCRPApiClient:
 
     MAX_SERIES_PER_REQUEST = 10
 
+    # Evita respuestas diarias gigantes. El rango solicitado
+    # sigue siendo el mismo; solo se reparte en varias consultas.
+    MAX_DAILY_DAYS_PER_REQUEST = 1825
+
+    MAX_REQUEST_ATTEMPTS = 3
+    RETRY_BACKOFF_SECONDS = 0.5
+
+    RETRYABLE_STATUS_CODES = {
+        429,
+        500,
+        502,
+        503,
+        504,
+    }
+
     VALID_LANGUAGES = {"esp", "ing"}
 
     def __init__(self, timeout_seconds: float = 30.0) -> None:
         self.timeout_seconds = timeout_seconds
+
+    @staticmethod
+    def _parse_daily_api_period(
+        period: str,
+    ) -> date:
+        try:
+            year, month, day = (
+                int(part)
+                for part in period.split("-")
+            )
+            return date(year, month, day)
+
+        except (
+            AttributeError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            raise BCRPApiError(
+                "Periodo diario API inválido: "
+                f"{period}. "
+                "El formato esperado es YYYY-M-D."
+            ) from exc
+
+    @staticmethod
+    def _format_daily_api_period(
+        value: date,
+    ) -> str:
+        return (
+            f"{value.year}-"
+            f"{value.month}-"
+            f"{value.day}"
+        )
+
+    @classmethod
+    def split_period_range(
+        cls,
+        *,
+        start_period: str | None,
+        end_period: str | None,
+        frequency: str | None = None,
+    ) -> list[
+        tuple[
+            str | None,
+            str | None,
+        ]
+    ]:
+        if (
+            start_period is None
+            or end_period is None
+        ):
+            return [
+                (
+                    start_period,
+                    end_period,
+                )
+            ]
+
+        normalized_frequency = (
+            frequency.strip().casefold()
+            if isinstance(frequency, str)
+            else None
+        )
+
+        is_daily = (
+            normalized_frequency == "diaria"
+        )
+
+        if normalized_frequency is None:
+            is_daily = (
+                start_period.count("-") == 2
+                and end_period.count("-") == 2
+            )
+
+        if not is_daily:
+            return [
+                (
+                    start_period,
+                    end_period,
+                )
+            ]
+
+        start_date = (
+            cls._parse_daily_api_period(
+                start_period
+            )
+        )
+        end_date = (
+            cls._parse_daily_api_period(
+                end_period
+            )
+        )
+
+        if start_date > end_date:
+            raise BCRPApiError(
+                "El periodo diario inicial "
+                "no puede ser posterior "
+                "al periodo final."
+            )
+
+        ranges: list[
+            tuple[str, str]
+        ] = []
+
+        current = start_date
+        max_span = timedelta(
+            days=(
+                cls
+                .MAX_DAILY_DAYS_PER_REQUEST
+                - 1
+            )
+        )
+
+        while current <= end_date:
+            chunk_end = min(
+                current + max_span,
+                end_date,
+            )
+
+            ranges.append(
+                (
+                    cls._format_daily_api_period(
+                        current
+                    ),
+                    cls._format_daily_api_period(
+                        chunk_end
+                    ),
+                )
+            )
+
+            current = (
+                chunk_end
+                + timedelta(days=1)
+            )
+
+        return ranges
+
+    async def _sleep_before_retry(
+        self,
+        attempt: int,
+    ) -> None:
+        delay = (
+            self.RETRY_BACKOFF_SECONDS
+            * (2 ** (attempt - 1))
+        )
+
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+
+    @staticmethod
+    def _is_known_bcrp_debug_tail(
+        value: str,
+    ) -> bool:
+        """
+        Reconoce el HTML de diagnóstico que BCRP puede
+        concatenar después de una respuesta JSON válida.
+
+        No acepta contenido arbitrario posterior al JSON.
+        """
+
+        normalized = value.strip().casefold()
+
+        if not normalized:
+            return False
+
+        return (
+            normalized.startswith("<br")
+            and "xdebug-error" in normalized
+            and (
+                "notice:" in normalized
+                or "warning:" in normalized
+                or "deprecated:" in normalized
+            )
+        )
+
+
+    async def _request_json_with_retries(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        url: str,
+    ):
+        for attempt in range(
+            1,
+            self.MAX_REQUEST_ATTEMPTS + 1,
+        ):
+            try:
+                response = await client.get(url)
+                response.raise_for_status()
+
+                try:
+                    return response.json()
+
+                except ValueError as exc:
+                    response_text = getattr(
+                        response,
+                        "text",
+                        None,
+                    )
+
+                    if (
+                        not isinstance(
+                            response_text,
+                            str,
+                        )
+                        or not response_text.strip()
+                    ):
+                        raise BCRPApiResponseError(
+                            "BCRP respondió con contenido que "
+                            "no es JSON válido. "
+                            f"URL: {url}"
+                        ) from exc
+
+                    cleaned_text = (
+                        response_text.lstrip()
+                    )
+
+                    try:
+                        payload, end_position = (
+                            json.JSONDecoder()
+                            .raw_decode(
+                                cleaned_text
+                            )
+                        )
+
+                    except (
+                        json.JSONDecodeError,
+                        TypeError,
+                    ) as decode_exc:
+                        raise BCRPApiResponseError(
+                            "BCRP respondió con contenido que "
+                            "no es JSON válido. "
+                            f"URL: {url}"
+                        ) from decode_exc
+
+                    trailing_content = (
+                        cleaned_text[
+                            end_position:
+                        ].strip()
+                    )
+
+                    if not trailing_content:
+                        return payload
+
+                    if (
+                        self
+                        ._is_known_bcrp_debug_tail(
+                            trailing_content
+                        )
+                    ):
+                        return payload
+
+                    raise BCRPApiResponseError(
+                        "BCRP devolvió un JSON válido "
+                        "seguido de contenido inesperado. "
+                        f"URL: {url}"
+                    ) from exc
+
+            except BCRPApiResponseError:
+                raise
+
+            except httpx.HTTPStatusError as exc:
+                status_code = (
+                    exc.response.status_code
+                )
+
+                if (
+                    status_code
+                    in self.RETRYABLE_STATUS_CODES
+                    and attempt
+                    < self.MAX_REQUEST_ATTEMPTS
+                ):
+                    await self._sleep_before_retry(
+                        attempt
+                    )
+                    continue
+
+                raise BCRPRequestError(
+                    "La API BCRP respondió "
+                    f"HTTP {status_code}. "
+                    "No fue posible completar "
+                    "la consulta."
+                ) from exc
+
+            except httpx.TransportError as exc:
+                if (
+                    attempt
+                    < self.MAX_REQUEST_ATTEMPTS
+                ):
+                    await self._sleep_before_retry(
+                        attempt
+                    )
+                    continue
+
+                raise BCRPRequestError(
+                    "No fue posible consultar "
+                    "la API BCRP después de "
+                    f"{self.MAX_REQUEST_ATTEMPTS} "
+                    "intentos: "
+                    f"{exc}"
+                ) from exc
+
+        raise BCRPRequestError(
+            "No fue posible completar "
+            "la consulta a la API BCRP."
+        )
+
+    async def _request_text_with_retries(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        url: str,
+    ) -> str:
+        """
+        Descarga texto desde BCRP aplicando la misma
+        política de reintentos utilizada por JSON.
+        """
+
+        for attempt in range(
+            1,
+            self.MAX_REQUEST_ATTEMPTS + 1,
+        ):
+            try:
+                response = await client.get(
+                    url
+                )
+
+                response.raise_for_status()
+
+                return response.text
+
+            except httpx.HTTPStatusError as exc:
+                status_code = (
+                    exc.response.status_code
+                )
+
+                if (
+                    status_code
+                    in self.RETRYABLE_STATUS_CODES
+                    and attempt
+                    < self.MAX_REQUEST_ATTEMPTS
+                ):
+                    await self._sleep_before_retry(
+                        attempt
+                    )
+                    continue
+
+                raise BCRPRequestError(
+                    "La página de resultados BCRP "
+                    "respondió HTTP "
+                    f"{status_code}. "
+                    "No fue posible completar "
+                    "el fallback diario."
+                ) from exc
+
+            except httpx.TransportError as exc:
+                if (
+                    attempt
+                    < self.MAX_REQUEST_ATTEMPTS
+                ):
+                    await self._sleep_before_retry(
+                        attempt
+                    )
+                    continue
+
+                raise BCRPRequestError(
+                    "No fue posible consultar "
+                    "la página de resultados "
+                    "diarios BCRP después de "
+                    f"{self.MAX_REQUEST_ATTEMPTS} "
+                    f"intentos: {exc}"
+                ) from exc
+
+        raise BCRPRequestError(
+            "No fue posible completar "
+            "el fallback diario BCRP."
+        )
+
+    @classmethod
+    def _is_valid_api_value(
+        cls,
+        raw_value: str | None,
+    ) -> bool:
+        """
+        Determina si el valor recibido por JSON
+        puede ser procesado normalmente por el
+        aplanador.
+
+        No modifica el valor.
+        """
+
+        if raw_value is None:
+            return True
+
+        cleaned = str(
+            raw_value
+        ).strip()
+
+        if (
+            cleaned.casefold()
+            in {
+                "",
+                "n.d.",
+                "n.d",
+                "nd",
+                "-",
+                "n/a",
+                "na",
+                "null",
+                "none",
+            }
+        ):
+            return True
+
+        # Mantiene compatibilidad con el comportamiento
+        # actual del flattener para valores como 3,75.
+        if (
+            "," in cleaned
+            and "." not in cleaned
+        ):
+            cleaned = cleaned.replace(
+                ",",
+                ".",
+            )
+
+        try:
+            Decimal(cleaned)
+
+        except InvalidOperation:
+            return False
+
+        return True
+
+    async def _repair_daily_malformed_values(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        batch: ParsedBatch,
+    ) -> ParsedBatch:
+        """
+        Recupera valores diarios malformados mediante
+        la página oficial de resultados de BCRPData.
+
+        Nunca intenta interpretar artificialmente
+        una cadena corrupta.
+        """
+
+        repaired_periods: list[
+            BCRPApiPeriod
+        ] = []
+
+        for period in batch.periods:
+            repaired_values = dict(
+                period.values
+            )
+
+            try:
+                target_date = (
+                    BCRPTimeNormalizer
+                    .normalize_daily(
+                        period.period
+                    )
+                    .date
+                )
+
+            except BCRPParseError as exc:
+                raise BCRPApiResponseError(
+                    "No fue posible normalizar "
+                    "el período diario "
+                    f"{period.period!r} "
+                    "para aplicar el "
+                    "fallback BCRP."
+                ) from exc
+
+            for (
+                code,
+                raw_value,
+            ) in period.values.items():
+
+                # Valor normal o faltante:
+                # no necesita fallback.
+                if self._is_valid_api_value(
+                    raw_value
+                ):
+                    continue
+
+                fallback_url = (
+                    BCRPDailyResultsParser
+                    .build_url(
+                        series_code=code,
+                        target_date=target_date,
+                    )
+                )
+
+                html = (
+                    await self
+                    ._request_text_with_retries(
+                        client=client,
+                        url=fallback_url,
+                    )
+                )
+
+                try:
+                    fallback_value = (
+                        BCRPDailyResultsParser
+                        .parse_value(
+                            html,
+                            target_date=target_date,
+                        )
+                    )
+
+                except BCRPParseError as exc:
+                    raise BCRPApiResponseError(
+                        "BCRP devolvió un "
+                        "valor diario malformado "
+                        "y el fallback oficial "
+                        "no permitió recuperar "
+                        "un valor válido. "
+                        f"Serie: {code}. "
+                        f"Período: "
+                        f"{period.period}. "
+                        f"URL fallback: "
+                        f"{fallback_url}"
+                    ) from exc
+
+                repaired_values[
+                    code
+                ] = fallback_value
+
+            repaired_periods.append(
+                BCRPApiPeriod(
+                    period=period.period,
+                    values=repaired_values,
+                )
+            )
+
+        return ParsedBatch(
+            codes=batch.codes,
+            series=batch.series,
+            periods=repaired_periods,
+        )
 
     @classmethod
     def split_codes(
@@ -138,45 +714,121 @@ class BCRPApiClient:
         return url
 
     @staticmethod
-    def _normalize_name(value: str) -> str:
+    def _repair_mojibake(
+        value: str,
+    ) -> str:
         """
-        Normaliza espacios y mayúsculas/minúsculas para
-        comparar nombres sin alterar el contenido original.
+        Repara texto UTF-8 que haya sido interpretado
+        incorrectamente como Latin-1/ISO-8859-1.
+
+        Ejemplo:
+
+            CrÃ©ditos
+                ↓
+            Créditos
+
+        BCRP puede exponer nombres HTML con este problema
+        de codificación, mientras que la respuesta JSON de
+        la API puede devolver el mismo nombre correctamente
+        codificado.
         """
+
+        repaired = value
+
+        for _ in range(2):
+            if not any(
+                marker in repaired
+                for marker in (
+                    "Ã",
+                    "Â",
+                    "â",
+                    "ð",
+                )
+            ):
+                break
+
+            try:
+                candidate = (
+                    repaired
+                    .encode("latin-1")
+                    .decode("utf-8")
+                )
+
+            except (
+                UnicodeEncodeError,
+                UnicodeDecodeError,
+            ):
+                break
+
+            if candidate == repaired:
+                break
+
+            repaired = candidate
+
+        return repaired
+
+    @staticmethod
+    def _normalize_name(
+        value: str,
+    ) -> str:
+        """
+        Normaliza nombres de series para comparación.
+
+        Además de espacios y mayúsculas/minúsculas,
+        corrige posibles problemas de codificación
+        provenientes del HTML de BCRP.
+        """
+
+        repaired = (
+            BCRPApiClient
+            ._repair_mojibake(
+                value
+            )
+        )
+
         return " ".join(
-            value.split()
+            repaired.split()
         ).casefold()
 
     @classmethod
-    def _series_name_matches(
+    def _series_name_match_rank(
         cls,
         api_name: str,
         expected_name: str,
-    ) -> bool:
+    ) -> int | None:
         """
-        La página general normalmente contiene:
+        Determina la fuerza de coincidencia entre el nombre
+        devuelto por BCRP y el nombre descubierto.
 
-        IPC Subyacente
-
-        mientras que la API puede devolver:
-
-        Índice de precios ... - IPC Subyacente
-
-        Por eso aceptamos coincidencia exacta o coincidencia
-        del nombre esperado como último nivel después de " - ".
+        Prioridad:
+        0 = coincidencia exacta.
+        1 = coincidencia como sufijo después de " - ".
+        2 = coincidencia como frase completa dentro del nombre.
         """
 
-        api_normalized = cls._normalize_name(api_name)
+        api_normalized = cls._normalize_name(
+            api_name
+        )
+
         expected_normalized = cls._normalize_name(
             expected_name
         )
 
         if api_normalized == expected_normalized:
-            return True
+            return 0
 
-        return api_normalized.endswith(
+        if api_normalized.endswith(
             f" - {expected_normalized}"
-        )
+        ):
+            return 1
+
+        padded_api = f" {api_normalized} "
+        padded_expected = f" {expected_normalized} "
+
+        if padded_expected in padded_api:
+            return 2
+
+        return None
 
     @classmethod
     def _validate_series_names(
@@ -232,89 +884,110 @@ class BCRPApiClient:
         start_period: str | None = None,
         end_period: str | None = None,
         language: str = "esp",
+        frequency: str | None = None,
     ) -> BCRPApiResult:
         """
         Descarga cualquier cantidad de códigos.
 
-        Si existen más de 10:
-        - divide automáticamente las consultas;
-        - detecta el orden REAL devuelto por BCRP;
-        - asocia cada valor con su código correcto;
-        - consolida todos los lotes.
+        Además del límite oficial de 10 series, los rangos
+        diarios extensos se dividen temporalmente para evitar
+        respuestas HTTP demasiado grandes.
         """
 
-        batches = self.split_codes(codes)
+        code_batches = self.split_codes(
+            codes
+        )
 
         requested_codes = [
             code
-            for batch in batches
+            for batch in code_batches
             for code in batch
         ]
 
-        expected_names = self._validate_series_names(
-            requested_codes=requested_codes,
-            series_names=series_names,
+        expected_names = (
+            self._validate_series_names(
+                requested_codes=requested_codes,
+                series_names=series_names,
+            )
         )
 
-        parsed_batches: list[ParsedBatch] = []
+        period_ranges = (
+            self.split_period_range(
+                start_period=start_period,
+                end_period=end_period,
+                frequency=frequency,
+            )
+        )
 
-        try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout_seconds,
-                follow_redirects=True,
-                headers={
-                    "User-Agent": (
-                        "Mozilla/5.0 "
-                        "(compatible; AutomatizadorCSV/0.1; "
-                        "+BCRPData API client)"
-                    )
-                },
-            ) as client:
-                for batch_codes in batches:
+        parsed_batches: list[
+            ParsedBatch
+        ] = []
+
+        async with httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            follow_redirects=True,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 "
+                    "(compatible; AutomatizadorCSV/0.1; "
+                    "+BCRPData API client)"
+                )
+            },
+        ) as client:
+            for (
+                range_start,
+                range_end,
+            ) in period_ranges:
+                for batch_codes in code_batches:
                     url = self.build_url(
                         codes=batch_codes,
-                        start_period=start_period,
-                        end_period=end_period,
+                        start_period=range_start,
+                        end_period=range_end,
                         language=language,
                     )
 
-                    response = await client.get(url)
-                    response.raise_for_status()
-
-                    try:
-                        payload = response.json()
-
-                    except ValueError as exc:
-                        raise BCRPApiResponseError(
-                            "BCRP respondió con contenido que "
-                            "no es JSON válido. "
-                            f"URL: {url}"
-                        ) from exc
+                    payload = await (
+                        self
+                        ._request_json_with_retries(
+                            client=client,
+                            url=url,
+                        )
+                    )
 
                     batch_expected_names = {
                         code: expected_names[code]
                         for code in batch_codes
                     }
 
-                    parsed = self.parse_payload(
+                    parsed_batch = self.parse_payload(
                         requested_codes=batch_codes,
-                        expected_names=batch_expected_names,
+                        expected_names=(
+                            batch_expected_names
+                        ),
                         payload=payload,
                     )
 
-                    parsed_batches.append(parsed)
+                    if (
+                        isinstance(frequency, str)
+                        and frequency.strip().casefold()
+                        == "diaria"
+                    ):
+                        parsed_batch = (
+                            await self
+                            ._repair_daily_malformed_values(
+                                client=client,
+                                batch=parsed_batch,
+                            )
+                        )
 
-        except BCRPApiResponseError:
-            raise
-
-        except httpx.HTTPError as exc:
-            raise BCRPRequestError(
-                f"No fue posible consultar la API BCRP: {exc}"
-            ) from exc
+                    parsed_batches.append(
+                        parsed_batch
+                    )
 
         return self.merge_batches(
             requested_codes=requested_codes,
             batches=parsed_batches,
+            frequency=frequency,
         )
 
     @classmethod
@@ -407,31 +1080,59 @@ class BCRPApiClient:
 
             api_name = api_name.strip()
 
-            matches = [
-                code
-                for code in requested_codes
-                if cls._series_name_matches(
-                    api_name=api_name,
-                    expected_name=expected_names[code],
-                )
-            ]
+            ranked_matches: list[
+                tuple[int, str]
+            ] = []
 
-            if not matches:
+            for code in requested_codes:
+                rank = (
+                    cls
+                    ._series_name_match_rank(
+                        api_name=api_name,
+                        expected_name=(
+                            expected_names[code]
+                        ),
+                    )
+                )
+
+                if rank is not None:
+                    ranked_matches.append(
+                        (
+                            rank,
+                            code,
+                        )
+                    )
+
+            if not ranked_matches:
                 raise BCRPApiResponseError(
                     "No fue posible relacionar la serie "
                     f"devuelta por BCRP '{api_name}' "
                     "con ninguno de los códigos solicitados."
                 )
 
-            if len(matches) > 1:
+            best_rank = min(
+                rank
+                for rank, _code
+                in ranked_matches
+            )
+
+            best_matches = [
+                code
+                for rank, code
+                in ranked_matches
+                if rank == best_rank
+            ]
+
+            if len(best_matches) > 1:
                 raise BCRPApiResponseError(
                     "La serie devuelta por BCRP "
                     f"'{api_name}' coincide con más de un "
-                    "código. No se realizará una asociación "
+                    "código con la misma prioridad. "
+                    "No se realizará una asociación "
                     "ambigua."
                 )
 
-            code = matches[0]
+            code = best_matches[0]
 
             if code in series_by_code:
                 raise BCRPApiResponseError(
@@ -548,6 +1249,7 @@ class BCRPApiClient:
         cls,
         requested_codes: list[str],
         batches: list[ParsedBatch],
+        frequency: str | None = None,
     ) -> BCRPApiResult:
         """
         Une respuestas 10 + N por período.
@@ -600,12 +1302,28 @@ class BCRPApiClient:
             for code in requested_codes
         ]
 
+        period_items = list(
+            periods_by_name.items()
+        )
+
+        if frequency is not None:
+            period_items.sort(
+                key=lambda item: (
+                    BCRPTimeNormalizer
+                    .normalize(
+                        item[0],
+                        frequency=frequency,
+                    )
+                    .date
+                )
+            )
+
         merged_periods: list[BCRPApiPeriod] = []
 
         for (
             period_name,
             available_values,
-        ) in periods_by_name.items():
+        ) in period_items:
 
             complete_values = {
                 code: available_values.get(code)

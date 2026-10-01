@@ -770,6 +770,9 @@ class BCRPPipeline:
                     end_period
                 ),
                 language="esp",
+                frequency=(
+                    frequency
+                ),
             )
         )
 

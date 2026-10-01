@@ -184,7 +184,7 @@ class BCRPFrequencyDiscovery:
         cls,
         *,
         source_url: str,
-        html: str,
+        html: str | bytes,
     ) -> BCRPFrequencyDiscoveryResult:
         """
         Analiza HTML ya descargado.
@@ -398,5 +398,5 @@ class BCRPFrequencyDiscovery:
             source_url=str(
                 response.url
             ),
-            html=response.text,
+            html=response.content,
         )

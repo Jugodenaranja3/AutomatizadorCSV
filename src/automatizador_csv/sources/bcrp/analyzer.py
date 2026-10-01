@@ -628,7 +628,7 @@ class BCRPAnalyzer:
     def parse_html(
         cls,
         *,
-        html: str,
+        html: str | bytes,
         source_url: str | None = None,
         url: str | None = None,
     ) -> BCRPDataset:
@@ -752,7 +752,7 @@ class BCRPAnalyzer:
                 source_url=str(
                     response.url
                 ),
-                html=response.text,
+                html=response.content,
             )
 
         except (

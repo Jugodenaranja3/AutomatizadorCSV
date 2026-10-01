@@ -230,7 +230,7 @@ class BCRPDatasetDiscovery:
         cls,
         *,
         source_url: str,
-        html: str,
+        html: str | bytes,
     ) -> BCRPDatasetDiscoveryResult:
         """
         Analiza HTML previamente descargado.
@@ -481,5 +481,5 @@ class BCRPDatasetDiscovery:
             source_url=str(
                 response.url
             ),
-            html=response.text,
+            html=response.content,
         )

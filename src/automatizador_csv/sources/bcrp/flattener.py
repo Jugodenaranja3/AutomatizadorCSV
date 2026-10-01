@@ -168,11 +168,18 @@ class BCRPFlattener:
                     )
                 )
 
-                numeric_value = (
-                    cls._parse_value(
-                        raw_value
+                try:
+                    numeric_value = (
+                        cls._parse_value(
+                            raw_value
+                        )
                     )
-                )
+                except BCRPParseError as exc:
+                    raise BCRPParseError(
+                        f"{exc} "
+                        f"Serie: {code}. "
+                        f"Periodo: {period.period}."
+                    ) from exc
 
                 rows.append(
                     BCRPFlattenedRow(

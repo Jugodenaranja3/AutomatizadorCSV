@@ -15,7 +15,9 @@ from automatizador_csv.sources.bcrp.analyzer import (
     BCRPAnalyzer,
 )
 from automatizador_csv.sources.bcrp.exceptions import (
+    BCRPApiResponseError,
     BCRPError,
+    BCRPRequestError,
 )
 from automatizador_csv.sources.bcrp.excel_exporter import (
     BCRPExcelExporter,
@@ -140,6 +142,15 @@ async def analyze_bcrp(
                 }
             )
 
+    except (
+        BCRPRequestError,
+        BCRPApiResponseError,
+    ) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc),
+        ) from exc
+
     except BCRPError as exc:
         raise HTTPException(
             status_code=400,
@@ -218,6 +229,15 @@ async def process_bcrp(
                 ),
             )
         )
+
+    except (
+        BCRPRequestError,
+        BCRPApiResponseError,
+    ) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc),
+        ) from exc
 
     except BCRPError as exc:
         raise HTTPException(
