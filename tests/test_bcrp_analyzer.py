@@ -107,3 +107,119 @@ def test_rejects_fake_bcrp_domain():
             "https://estadisticas.bcrp.gob.pe.evil.example/"
             "estadisticas/series/mensuales/test"
         )
+def test_analyzer_does_not_mix_daily_datasets():
+    html = """
+    <html>
+        <body>
+            <h1>
+                Tasas de interés
+                (3 series)
+            </h1>
+
+            <h2>
+                <a
+                    href="/estadisticas/series/diarias/tasas-de-interes"
+                >
+                    Tasas de interés
+                    - (2 series)
+                </a>
+            </h2>
+
+            <table>
+                <tr>
+                    <th>Código</th>
+                    <th>Serie</th>
+                    <th>Fecha Inicio</th>
+                    <th>Fecha Fin</th>
+                    <th>Última Actualización</th>
+                </tr>
+
+                <tr>
+                    <td>
+                        <a
+                            href="/estadisticas/series/diarias/resultados/PD00001DD/html"
+                        >
+                            PD00001DD
+                        </a>
+                    </td>
+                    <td>Serie principal A</td>
+                    <td>01-01-2000</td>
+                    <td>30-09-2026</td>
+                    <td>30-09-2026</td>
+                </tr>
+
+                <tr>
+                    <td>
+                        <a
+                            href="/estadisticas/series/diarias/resultados/PD00002DD/html"
+                        >
+                            PD00002DD
+                        </a>
+                    </td>
+                    <td>Serie principal B</td>
+                    <td>01-01-2001</td>
+                    <td>30-09-2026</td>
+                    <td>30-09-2026</td>
+                </tr>
+            </table>
+
+            <h2>
+                <a
+                    href="/estadisticas/series/diarias/tasas-compensatorias"
+                >
+                    Tasas compensatorias
+                    - (1 series)
+                </a>
+            </h2>
+
+            <table>
+                <tr>
+                    <th>Código</th>
+                    <th>Serie</th>
+                    <th>Fecha Inicio</th>
+                    <th>Fecha Fin</th>
+                    <th>Última Actualización</th>
+                </tr>
+
+                <tr>
+                    <td>
+                        <a
+                            href="/estadisticas/series/diarias/resultados/PD00003DD/html"
+                        >
+                            PD00003DD
+                        </a>
+                    </td>
+                    <td>Serie compensatoria</td>
+                    <td>01-01-2010</td>
+                    <td>30-09-2026</td>
+                    <td>30-09-2026</td>
+                </tr>
+            </table>
+        </body>
+    </html>
+    """
+
+    url = (
+        "https://estadisticas.bcrp.gob.pe/"
+        "estadisticas/series/diarias/"
+        "tasas-de-interes"
+    )
+
+    result = BCRPAnalyzer.parse_html(
+        url=url,
+        html=html,
+    )
+
+    assert result.dataset_name == (
+        "Tasas de interés"
+    )
+
+    assert result.series_count == 2
+
+    assert [
+        series.code
+        for series in result.series
+    ] == [
+        "PD00001DD",
+        "PD00002DD",
+    ]

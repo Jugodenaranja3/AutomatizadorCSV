@@ -433,6 +433,91 @@ class BCRPAnalyzer:
         )
 
     @classmethod
+    def _resolve_series_scope(
+        cls,
+        *,
+        soup: BeautifulSoup,
+        source_url: str,
+    ):
+        """
+        Limita el análisis al bloque del dataset
+        correspondiente a la URL solicitada.
+
+        Algunas páginas BCRP contienen varios datasets
+        dentro del mismo HTML. En esos casos no se deben
+        mezclar las series de bloques vecinos.
+        """
+
+        parsed_source = urlparse(
+            source_url
+        )
+
+        source_canonical = (
+            f"{parsed_source.scheme.casefold()}://"
+            f"{parsed_source.netloc.casefold()}"
+            f"{parsed_source.path.rstrip('/')}"
+        )
+
+        for heading in soup.find_all(
+            ["h2", "h3"]
+        ):
+            anchor = heading.find(
+                "a",
+                href=True,
+            )
+
+            if anchor is None:
+                continue
+
+            href = str(
+                anchor.get("href")
+            ).strip()
+
+            if not href:
+                continue
+
+            target_url = urljoin(
+                source_url,
+                href,
+            )
+
+            parsed_target = urlparse(
+                target_url
+            )
+
+            target_canonical = (
+                f"{parsed_target.scheme.casefold()}://"
+                f"{parsed_target.netloc.casefold()}"
+                f"{parsed_target.path.rstrip('/')}"
+            )
+
+            if (
+                target_canonical
+                != source_canonical
+            ):
+                continue
+
+            # Buscamos la primera tabla perteneciente
+            # a este encabezado, pero nunca atravesamos
+            # el siguiente dataset.
+            for element in heading.find_all_next(
+                ["table", "h2", "h3"]
+            ):
+                if element.name in (
+                    "h2",
+                    "h3",
+                ):
+                    break
+
+                if element.name == "table":
+                    return element
+
+        # Páginas específicas normales:
+        # conservar el comportamiento existente.
+        return soup
+
+
+    @classmethod
     def _parse_series(
         cls,
         *,
@@ -454,7 +539,16 @@ class BCRPAnalyzer:
 
         seen_codes: set[str] = set()
 
-        for row in soup.find_all("tr"):
+        series_scope = (
+            cls._resolve_series_scope(
+                soup=soup,
+                source_url=source_url,
+            )
+        )
+
+        for row in series_scope.find_all(
+            "tr"
+        ):
             cells = row.find_all(
                 ["td", "th"],
                 recursive=False,

@@ -695,7 +695,9 @@ def test_request_json_accepts_known_bcrp_xdebug_tail():
     assert result == payload
 
 
-def test_request_json_rejects_unknown_trailing_content():
+def test_request_json_rejects_unknown_trailing_content(
+    monkeypatch,
+):
     class FakeResponse:
         status_code = 200
 
@@ -718,12 +720,22 @@ def test_request_json_rejects_unknown_trailing_content():
                 "Extra data"
             )
 
+    attempts = 0
+
     class FakeClient:
         async def get(
             self,
             url: str,
         ):
+            nonlocal attempts
+            attempts += 1
             return FakeResponse()
+
+    monkeypatch.setattr(
+        BCRPApiClient,
+        "RETRY_BACKOFF_SECONDS",
+        0,
+    )
 
     with pytest.raises(
         BCRPApiResponseError,
@@ -737,3 +749,88 @@ def test_request_json_rejects_unknown_trailing_content():
                 url="https://example.test/bcrp",
             )
         )
+
+    assert (
+        attempts
+        == BCRPApiClient.MAX_REQUEST_ATTEMPTS
+    )
+
+def test_request_json_retries_temporary_invalid_json(
+    monkeypatch,
+):
+    attempts = 0
+
+    payload = {
+        "config": {
+            "series": [],
+        },
+        "periods": [],
+    }
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(
+            self,
+            *,
+            valid: bool,
+        ):
+            self.valid = valid
+
+            self.text = (
+                '{"config":{"series":[]},'
+                '"periods":[]}'
+                if valid
+                else "<html>temporary error</html>"
+            )
+
+        def raise_for_status(
+            self,
+        ) -> None:
+            return None
+
+        def json(
+            self,
+        ):
+            if not self.valid:
+                raise ValueError(
+                    "Invalid JSON"
+                )
+
+            return payload
+
+    class FakeClient:
+        async def get(
+            self,
+            url: str,
+        ):
+            nonlocal attempts
+
+            attempts += 1
+
+            return FakeResponse(
+                valid=(
+                    attempts == 3
+                )
+            )
+
+    monkeypatch.setattr(
+        BCRPApiClient,
+        "RETRY_BACKOFF_SECONDS",
+        0,
+    )
+
+    result = asyncio.run(
+        BCRPApiClient(
+            timeout_seconds=1,
+        )._request_json_with_retries(
+            client=FakeClient(),
+            url=(
+                "https://example.test/"
+                "bcrp"
+            ),
+        )
+    )
+
+    assert attempts == 3
+    assert result == payload

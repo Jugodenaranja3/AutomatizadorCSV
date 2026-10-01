@@ -521,3 +521,63 @@ def test_discovers_quarterly_dataset():
         .series_count
         == 11
     )
+
+
+def test_daily_category_can_contain_multiple_datasets():
+    html = """
+    <html>
+        <body>
+            <h1>
+                Tasas de interés
+                (24 series)
+            </h1>
+
+            <h2>
+                <a
+                    href="/estadisticas/series/diarias/tasas-de-interes"
+                >
+                    Tasas de interés
+                    - (20 series)
+                </a>
+            </h2>
+
+            <h2>
+                <a
+                    href="/estadisticas/series/diarias/tasas-compensatorias"
+                >
+                    Tasas compensatorias
+                    - (4 series)
+                </a>
+            </h2>
+        </body>
+    </html>
+    """
+
+    source_url = (
+        "https://estadisticas.bcrp.gob.pe/"
+        "estadisticas/series/diarias/"
+        "tasas-de-interes"
+    )
+
+    result = (
+        BCRPDatasetDiscovery
+        .parse_html(
+            source_url=source_url,
+            html=html,
+        )
+    )
+
+    assert result.dataset_count == 2
+
+    assert [
+        item.series_count
+        for item in result.datasets
+    ] == [
+        20,
+        4,
+    ]
+
+    assert (
+        result.datasets[0].url
+        == source_url
+    )

@@ -343,6 +343,15 @@ class BCRPApiClient:
                     ) from exc
 
             except BCRPApiResponseError:
+                if (
+                    attempt
+                    < self.MAX_REQUEST_ATTEMPTS
+                ):
+                    await self._sleep_before_retry(
+                        attempt
+                    )
+                    continue
+
                 raise
 
             except httpx.HTTPStatusError as exc:
