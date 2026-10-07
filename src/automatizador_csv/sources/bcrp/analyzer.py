@@ -7,12 +7,19 @@ from urllib.parse import (
 )
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import (
+    BeautifulSoup,
+    NavigableString,
+)
 
 from .exceptions import (
+    BCRPError,
     BCRPParseError,
     BCRPRequestError,
     InvalidBCRPUrlError,
+)
+from .frequency_discovery import (
+    BCRPFrequencyDiscovery,
 )
 from .models import (
     BCRPDataset,
@@ -60,6 +67,19 @@ class BCRPAnalyzer:
     BASE_HOST = (
         "estadisticas.bcrp.gob.pe"
     )
+
+    INDEX_URL = (
+        "https://estadisticas.bcrp.gob.pe/"
+        "estadisticas/series/index"
+    )
+
+    FREQUENCY_LABELS = {
+        "diaria": "Diarias",
+        "semanal": "Semanales",
+        "mensual": "Mensuales",
+        "trimestral": "Trimestrales",
+        "anual": "Anuales",
+    }
 
     FREQUENCY_MAP = {
         "diarias": "diaria",
@@ -718,6 +738,281 @@ class BCRPAnalyzer:
 
         return series
 
+    @staticmethod
+    def _series_slug(
+        url: str,
+    ) -> str:
+        parts = [
+            part
+            for part in urlparse(
+                url
+            ).path.split("/")
+            if part
+        ]
+
+        if not parts:
+            return ""
+
+        return parts[-1].casefold()
+
+    @classmethod
+    def _index_category_context(
+        cls,
+        *,
+        index_html: str | bytes,
+        candidate_slugs: list[str],
+    ) -> tuple[
+        str | None,
+        str | None,
+    ]:
+        """
+        Busca la categoría real y su grupo padre
+        en el índice oficial de BCRPData.
+
+        El índice puede enlazar una frecuencia
+        distinta de la que se está procesando,
+        por eso se compara el slug estable de
+        categoría y no el href completo.
+        """
+
+        soup = BeautifulSoup(
+            index_html,
+            "lxml",
+        )
+
+        wanted = {
+            slug.casefold()
+            for slug in candidate_slugs
+            if slug
+        }
+
+        if not wanted:
+            return (None, None)
+
+        for anchor in soup.find_all(
+            "a",
+            href=True,
+        ):
+            target_url = urljoin(
+                cls.INDEX_URL,
+                str(
+                    anchor.get("href")
+                ).strip(),
+            )
+
+            if (
+                cls._series_slug(
+                    target_url
+                )
+                not in wanted
+            ):
+                continue
+
+            category = cls._normalize_text(
+                anchor.get_text(
+                    " ",
+                    strip=True,
+                )
+            )
+
+            container = anchor.find_parent(
+                "td"
+            )
+
+            group = None
+
+            if container is not None:
+                for sibling in (
+                    anchor.previous_siblings
+                ):
+                    if isinstance(
+                        sibling,
+                        NavigableString,
+                    ):
+                        text = (
+                            cls._normalize_text(
+                                str(sibling)
+                            )
+                        )
+
+                    else:
+                        if (
+                            getattr(
+                                sibling,
+                                "name",
+                                None,
+                            )
+                            == "a"
+                        ):
+                            continue
+
+                        text = (
+                            cls._normalize_text(
+                                sibling.get_text(
+                                    " ",
+                                    strip=True,
+                                )
+                            )
+                        )
+
+                    if not text:
+                        continue
+
+                    match = re.fullmatch(
+                        (
+                            r"(.+?)"
+                            r"\s*\(\d+\)"
+                            r"\s*"
+                        ),
+                        text,
+                    )
+
+                    if match is None:
+                        continue
+
+                    candidate = (
+                        match.group(1)
+                        .strip()
+                    )
+
+                    if (
+                        candidate.casefold()
+                        == "categorías"
+                    ):
+                        continue
+
+                    group = candidate
+                    break
+
+            return (group, category)
+
+        return (None, None)
+
+    @classmethod
+    def _build_navigation_path(
+        cls,
+        *,
+        source_url: str,
+        page_html: str | bytes,
+        dataset: BCRPDataset,
+        index_html: str | bytes | None,
+    ) -> tuple[str, ...]:
+        """
+        Construye una ruta DataX únicamente con
+        navegación publicada por BCRPData.
+
+        La consulta al índice es enriquecimiento:
+        si falla, el procesamiento del dataset no
+        debe quedar bloqueado.
+        """
+
+        candidate_slugs: list[str] = []
+
+        try:
+            discovery = (
+                BCRPFrequencyDiscovery
+                .parse_html(
+                    source_url=source_url,
+                    html=page_html,
+                )
+            )
+
+            current = [
+                option
+                for option in discovery.frequencies
+                if option.is_current
+            ]
+
+            ordered = (
+                current
+                + [
+                    option
+                    for option in discovery.frequencies
+                    if not option.is_current
+                ]
+            )
+
+            for option in ordered:
+                slug = cls._series_slug(
+                    option.url
+                )
+
+                if (
+                    slug
+                    and slug not in candidate_slugs
+                ):
+                    candidate_slugs.append(
+                        slug
+                    )
+
+        except BCRPError:
+            pass
+
+        source_slug = cls._series_slug(
+            source_url
+        )
+
+        if (
+            source_slug
+            and source_slug not in candidate_slugs
+        ):
+            candidate_slugs.append(
+                source_slug
+            )
+
+        group = None
+        category = None
+
+        if index_html is not None:
+            (
+                group,
+                category,
+            ) = cls._index_category_context(
+                index_html=index_html,
+                candidate_slugs=(
+                    candidate_slugs
+                ),
+            )
+
+        path = [
+            "Consulta de Series",
+        ]
+
+        if category:
+            path.append(
+                "Por Categoría"
+            )
+
+            if group:
+                path.append(group)
+
+            path.append(category)
+
+        frequency_label = (
+            cls.FREQUENCY_LABELS.get(
+                dataset.frequency
+            )
+        )
+
+        if frequency_label:
+            path.append(
+                frequency_label
+            )
+
+        series_word = (
+            "serie"
+            if dataset.series_count == 1
+            else "series"
+        )
+
+        path.append(
+            f"{dataset.dataset_name} - "
+            f"({dataset.series_count} "
+            f"{series_word})"
+        )
+
+        return tuple(path)
+
     @classmethod
     def parse_html(
         cls,
@@ -821,6 +1116,8 @@ class BCRPAnalyzer:
             ),
         }
 
+        index_html = None
+
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout,
@@ -835,6 +1132,25 @@ class BCRPAnalyzer:
 
                 response.raise_for_status()
 
+                # La ruta de navegación es
+                # enriquecimiento de metadata.
+                # Un fallo transitorio del índice
+                # no debe impedir el aplanado.
+                try:
+                    index_response = (
+                        await client.get(
+                            self.INDEX_URL
+                        )
+                    )
+
+                    index_response.raise_for_status()
+                    index_html = (
+                        index_response.content
+                    )
+
+                except httpx.HTTPError:
+                    index_html = None
+
         except httpx.HTTPError as exc:
             raise BCRPRequestError(
                 "No fue posible consultar "
@@ -842,11 +1158,32 @@ class BCRPAnalyzer:
             ) from exc
 
         try:
-            return self.parse_html(
+            dataset = self.parse_html(
                 source_url=str(
                     response.url
                 ),
                 html=response.content,
+            )
+
+            navigation_path = (
+                self._build_navigation_path(
+                    source_url=str(
+                        response.url
+                    ),
+                    page_html=(
+                        response.content
+                    ),
+                    dataset=dataset,
+                    index_html=index_html,
+                )
+            )
+
+            return dataset.model_copy(
+                update={
+                    "navigation_path": (
+                        navigation_path
+                    ),
+                }
             )
 
         except (

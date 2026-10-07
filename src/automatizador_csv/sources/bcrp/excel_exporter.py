@@ -716,7 +716,17 @@ class BCRPExcelExporter:
                 "URL origen",
                 dataset.source_url,
             ),
-                        (
+            (
+                "Ruta de origen",
+                (
+                    " >> ".join(
+                        dataset.navigation_path
+                    )
+                    if dataset.navigation_path
+                    else "No disponible"
+                ),
+            ),
+            (
                 "Inicio disponible",
                 available_start,
             ),

@@ -19,6 +19,7 @@ class BCRPDataset(BaseModel):
     series_count: int = Field(ge=1)
     source_url: str
     series: list[BCRPSeries]
+    navigation_path: tuple[str, ...] = ()
 
 
 class BCRPApiSeries(BaseModel):

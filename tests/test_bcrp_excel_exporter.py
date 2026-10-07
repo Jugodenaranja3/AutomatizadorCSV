@@ -182,6 +182,14 @@ def make_result(
             "estadisticas/series/"
             f"{frequency}/prueba"
         ),
+        navigation_path=(
+            "Consulta de Series",
+            "Por Categoría",
+            "Grupo de prueba",
+            "Categoría de prueba",
+            "Mensuales",
+            "Dataset mensual - (1 serie)",
+        ),
         series=[
             BCRPSeries(
                 code=(
@@ -749,6 +757,21 @@ def test_metadata_records_full_source_and_available_range(
         == (
             "Banco Central de Reserva "
             "del Perú (BCRP)"
+        )
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Ruta de origen",
+        )
+        == (
+            "Consulta de Series >> "
+            "Por Categoría >> "
+            "Grupo de prueba >> "
+            "Categoría de prueba >> "
+            "Mensuales >> "
+            "Dataset mensual - (1 serie)"
         )
     )
 

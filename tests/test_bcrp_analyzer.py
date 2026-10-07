@@ -4,6 +4,9 @@ from automatizador_csv.sources.bcrp.analyzer import BCRPAnalyzer
 from automatizador_csv.sources.bcrp.exceptions import (
     InvalidBCRPUrlError,
 )
+from automatizador_csv.sources.bcrp.models import (
+    BCRPDataset,
+)
 
 
 SAMPLE_HTML = """
@@ -223,3 +226,141 @@ def test_analyzer_does_not_mix_daily_datasets():
         "PD00001DD",
         "PD00002DD",
     ]
+
+def test_build_navigation_path_uses_official_parent_category():
+    dataset = BCRPDataset(
+        source="BCRP",
+        frequency="diaria",
+        dataset_name=(
+            "Tasas de interés compensatorio"
+        ),
+        series_count=4,
+        source_url=(
+            "https://estadisticas.bcrp.gob.pe/"
+            "estadisticas/series/diarias/"
+            "tasas-de-interes-compensatorio-d"
+        ),
+        series=[],
+    )
+
+    page_html = """
+    <html><body>
+        <a href="/estadisticas/series/diarias/tasas-de-interes">
+            DIARIAS
+        </a>
+        <a href="/estadisticas/series/mensuales/tasas-de-interes">
+            MENSUALES
+        </a>
+    </body></html>
+    """
+
+    index_html = """
+    <html><body><table><tr>
+        <td class="centro-contenido-principal">
+            CATEGORÍAS (17083)
+            <span>
+                Moneda y Crédito
+                <span>(5799)</span>
+            </span>
+            <a href="mensuales/tasas-de-interes">
+                Tasas de interés
+            </a>
+            <span>
+                Precios
+                <span>(156)</span>
+            </span>
+            <a href="mensuales/inflacion">
+                Inflación
+            </a>
+        </td>
+    </tr></table></body></html>
+    """
+
+    result = (
+        BCRPAnalyzer
+        ._build_navigation_path(
+            source_url=(
+                dataset.source_url
+            ),
+            page_html=page_html,
+            dataset=dataset,
+            index_html=index_html,
+        )
+    )
+
+    assert result == (
+        "Consulta de Series",
+        "Por Categoría",
+        "Moneda y Crédito",
+        "Tasas de interés",
+        "Diarias",
+        (
+            "Tasas de interés "
+            "compensatorio - (4 series)"
+        ),
+    )
+
+
+def test_build_navigation_path_supports_annual_inflation():
+    dataset = BCRPDataset(
+        source="BCRP",
+        frequency="anual",
+        dataset_name=(
+            "Índices fin de periodo "
+            "(variación porcentual)"
+        ),
+        series_count=9,
+        source_url=(
+            "https://estadisticas.bcrp.gob.pe/"
+            "estadisticas/series/anuales/inflacion"
+        ),
+        series=[],
+    )
+
+    page_html = """
+    <html><body>
+        <a href="/estadisticas/series/mensuales/inflacion">
+            MENSUALES
+        </a>
+        <a href="/estadisticas/series/anuales/inflacion">
+            ANUALES
+        </a>
+    </body></html>
+    """
+
+    index_html = """
+    <html><body><table><tr>
+        <td class="centro-contenido-principal">
+            CATEGORÍAS (17083)
+            <span>Precios (156)</span>
+            <a href="mensuales/inflacion">
+                Inflación
+            </a>
+        </td>
+    </tr></table></body></html>
+    """
+
+    result = (
+        BCRPAnalyzer
+        ._build_navigation_path(
+            source_url=(
+                dataset.source_url
+            ),
+            page_html=page_html,
+            dataset=dataset,
+            index_html=index_html,
+        )
+    )
+
+    assert result == (
+        "Consulta de Series",
+        "Por Categoría",
+        "Precios",
+        "Inflación",
+        "Anuales",
+        (
+            "Índices fin de periodo "
+            "(variación porcentual) "
+            "- (9 series)"
+        ),
+    )
