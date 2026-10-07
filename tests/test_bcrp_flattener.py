@@ -601,3 +601,55 @@ def test_rejects_more_than_ten_hierarchy_levels():
             frequency="anual",
             dataset_title="Titulo",
         )
+
+def test_dataset_title_with_internal_separator_is_removed_completely():
+    source = BCRPApiResult(
+        requested_codes=[
+            "SERIE_1",
+            "SERIE_2",
+        ],
+        batch_count=1,
+        series_count=2,
+        period_count=1,
+        series=[
+            BCRPApiSeries(
+                code="SERIE_1",
+                name=(
+                    "Mercado - tasas - Soles"
+                ),
+            ),
+            BCRPApiSeries(
+                code="SERIE_2",
+                name=(
+                    "Mercado - tasas - Dólares"
+                ),
+            ),
+        ],
+        periods=[
+            BCRPApiPeriod(
+                period="Ene.2026",
+                values={
+                    "SERIE_1": "1",
+                    "SERIE_2": "2",
+                },
+            ),
+        ],
+    )
+
+    result = BCRPFlattener.flatten(
+        source,
+        frequency="mensual",
+        dataset_title="Mercado - tasas",
+    )
+
+    assert result.title == "Mercado - tasas"
+    assert result.hierarchy_headers == (
+        "Categoria",
+    )
+    assert result.promoted_hierarchy == ()
+    assert result.rows[0].hierarchy == (
+        "Soles",
+    )
+    assert result.rows[1].hierarchy == (
+        "Dólares",
+    )

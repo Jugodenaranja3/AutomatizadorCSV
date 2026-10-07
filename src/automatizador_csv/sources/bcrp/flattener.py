@@ -410,8 +410,8 @@ class BCRPFlattener:
                 if normalized_name.startswith(
                     expected_prefix
                 ):
-                    separator_index = name.find(
-                        " - "
+                    separator_index = len(
+                        clean_dataset_title
                     )
                     remainder = name[
                         separator_index + 3:
