@@ -1,4 +1,4 @@
-﻿from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field
 from datetime import date
 from decimal import Decimal
 
@@ -45,6 +45,7 @@ class BCRPApiResult(BaseModel):
 
 class BCRPFlattenedRow(BaseModel):
     category: str
+    hierarchy: tuple[str, ...] = ()
     date: date
     year: int
     month: int
@@ -61,5 +62,8 @@ class BCRPFlattenedDataset(BaseModel):
     source: str = "BCRP"
     title: str
     frequency: str
+    hierarchy_headers: tuple[str, ...] = ()
+    promoted_hierarchy: tuple[tuple[str, str], ...] = ()
+    promoted_category: str | None = None
     row_count: int = Field(ge=0)
     rows: list[BCRPFlattenedRow]

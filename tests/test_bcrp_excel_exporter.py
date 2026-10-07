@@ -444,10 +444,13 @@ def test_daily_export_preserves_day_granularity(
         workbook["APLANADO"]
     )
 
+    assert worksheet["A1"].value == (
+        "Dataset diario - Serie diaria"
+    )
+
     assert read_headers(
         worksheet
     ) == [
-        "Categoria",
         "Fecha",
         "año",
         "mes",
@@ -457,7 +460,7 @@ def test_daily_export_preserves_day_granularity(
 
     assert (
         normalize_excel_date(
-            worksheet["B3"].value
+            worksheet["A3"].value
         )
         == date(
             2026,
@@ -467,22 +470,22 @@ def test_daily_export_preserves_day_granularity(
     )
 
     assert (
-        worksheet["C3"].value
+        worksheet["B3"].value
         == 2026
     )
 
     assert (
-        worksheet["D3"].value
+        worksheet["C3"].value
         == 9
     )
 
     assert (
-        worksheet["E3"].value
+        worksheet["D3"].value
         == 1
     )
 
     assert (
-        worksheet["F3"].value
+        worksheet["E3"].value
         == 10.5
     )
 
@@ -501,10 +504,13 @@ def test_monthly_export_preserves_month_granularity(
         workbook["APLANADO"]
     )
 
+    assert worksheet["A1"].value == (
+        "Dataset mensual - Serie mensual"
+    )
+
     assert read_headers(
         worksheet
     ) == [
-        "Categoria",
         "Fecha",
         "año",
         "mes",
@@ -513,7 +519,7 @@ def test_monthly_export_preserves_month_granularity(
 
     assert (
         normalize_excel_date(
-            worksheet["B3"].value
+            worksheet["A3"].value
         )
         == date(
             2024,
@@ -523,17 +529,17 @@ def test_monthly_export_preserves_month_granularity(
     )
 
     assert (
-        worksheet["C3"].value
+        worksheet["B3"].value
         == 2024
     )
 
     assert (
-        worksheet["D3"].value
+        worksheet["C3"].value
         == 1
     )
 
     assert (
-        worksheet["E3"].value
+        worksheet["D3"].value
         == 20.5
     )
 
@@ -552,10 +558,13 @@ def test_quarterly_export_preserves_quarter_granularity(
         workbook["APLANADO"]
     )
 
+    assert worksheet["A1"].value == (
+        "Dataset trimestral - Serie trimestral"
+    )
+
     assert read_headers(
         worksheet
     ) == [
-        "Categoria",
         "Fecha",
         "año",
         "trimestre",
@@ -564,7 +573,7 @@ def test_quarterly_export_preserves_quarter_granularity(
 
     assert (
         normalize_excel_date(
-            worksheet["B3"].value
+            worksheet["A3"].value
         )
         == date(
             2024,
@@ -574,17 +583,17 @@ def test_quarterly_export_preserves_quarter_granularity(
     )
 
     assert (
-        worksheet["C3"].value
+        worksheet["B3"].value
         == 2024
     )
 
     assert (
-        worksheet["D3"].value
+        worksheet["C3"].value
         == 1
     )
 
     assert (
-        worksheet["E3"].value
+        worksheet["D3"].value
         == 30.5
     )
 
@@ -603,10 +612,13 @@ def test_annual_export_does_not_invent_month_column(
         workbook["APLANADO"]
     )
 
+    assert worksheet["A1"].value == (
+        "Dataset anual - Serie anual"
+    )
+
     assert read_headers(
         worksheet
     ) == [
-        "Categoria",
         "Fecha",
         "año",
         "Dataset anual",
@@ -614,7 +626,7 @@ def test_annual_export_does_not_invent_month_column(
 
     assert (
         normalize_excel_date(
-            worksheet["B3"].value
+            worksheet["A3"].value
         )
         == date(
             2023,
@@ -624,12 +636,12 @@ def test_annual_export_does_not_invent_month_column(
     )
 
     assert (
-        worksheet["C3"].value
+        worksheet["B3"].value
         == 2023
     )
 
     assert (
-        worksheet["D3"].value
+        worksheet["C3"].value
         == 40.5
     )
 
@@ -806,3 +818,178 @@ def test_metadata_records_full_source_and_available_range(
         )
         == "2024-2"
     )
+
+
+def make_hierarchical_result(
+    *,
+    second_product: str,
+) -> BCRPPipelineResult:
+    title = "Tasas de interés"
+
+    api_result = BCRPApiResult(
+        source="BCRP",
+        requested_codes=[
+            "SERIE_1",
+            "SERIE_2",
+        ],
+        batch_count=1,
+        series_count=2,
+        period_count=1,
+        series=[
+            BCRPApiSeries(
+                code="SERIE_1",
+                name=(
+                    "Tasas de interés - Bonos - "
+                    "Gobierno - Soles"
+                ),
+            ),
+            BCRPApiSeries(
+                code="SERIE_2",
+                name=(
+                    "Tasas de interés - Bonos - "
+                    f"{second_product} - Dólares"
+                ),
+            ),
+        ],
+        periods=[
+            BCRPApiPeriod(
+                period="Ene.2026",
+                values={
+                    "SERIE_1": "1.1",
+                    "SERIE_2": "2.2",
+                },
+            ),
+        ],
+    )
+
+    dataset = BCRPDataset(
+        source="BCRP",
+        frequency="mensual",
+        dataset_name=title,
+        series_count=2,
+        source_url=(
+            "https://estadisticas.bcrp.gob.pe/"
+            "estadisticas/series/mensuales/prueba"
+        ),
+        series=[
+            BCRPSeries(
+                code=series.code,
+                name=series.name,
+                start_period="Ene-2026",
+                end_period="Ene-2026",
+                last_update="07-10-2026",
+                result_url=(
+                    "https://estadisticas.bcrp.gob.pe/"
+                    f"resultado/{series.code}"
+                ),
+            )
+            for series in api_result.series
+        ],
+    )
+
+    flattened = BCRPFlattener.flatten(
+        api_result,
+        frequency="mensual",
+        dataset_title=title,
+    )
+
+    return BCRPPipelineResult(
+        dataset=dataset,
+        api_result=api_result,
+        flattened=flattened,
+        start_period="2026-1",
+        end_period="2026-1",
+    )
+
+
+def export_hierarchical_result(
+    tmp_path: Path,
+    *,
+    second_product: str,
+):
+    result = make_hierarchical_result(
+        second_product=second_product,
+    )
+    output = tmp_path / "hierarchical.xlsx"
+
+    BCRPExcelExporter.export(
+        result,
+        output,
+    )
+
+    return load_workbook(output)
+
+
+def test_export_promotes_redundant_levels_and_keeps_subproduct_name(
+    tmp_path,
+):
+    workbook = export_hierarchical_result(
+        tmp_path,
+        second_product="Gobierno",
+    )
+    worksheet = workbook["APLANADO"]
+
+    assert worksheet["A1"].value == (
+        "Tasas de interés - Bonos - Gobierno"
+    )
+
+    assert read_headers(worksheet) == [
+        "Subproducto",
+        "Fecha",
+        "año",
+        "mes",
+        "Tasas_interes",
+    ]
+
+    values = {
+        (
+            worksheet.cell(row=row, column=1).value,
+            worksheet.cell(row=row, column=5).value,
+        )
+        for row in range(3, worksheet.max_row + 1)
+    }
+
+    assert values == {
+        ("Soles", 1.1),
+        ("Dólares", 2.2),
+    }
+
+    assert worksheet["B3"].number_format == (
+        "yyyy/mm/dd"
+    )
+
+
+def test_export_does_not_rename_product_when_category_is_promoted(
+    tmp_path,
+):
+    workbook = export_hierarchical_result(
+        tmp_path,
+        second_product="Empresas",
+    )
+    worksheet = workbook["APLANADO"]
+
+    assert worksheet["A1"].value == (
+        "Tasas de interés - Bonos"
+    )
+
+    assert read_headers(worksheet) == [
+        "Producto",
+        "Subproducto",
+        "Fecha",
+        "año",
+        "mes",
+        "Tasas_interes",
+    ]
+
+    rows = {
+        (
+            worksheet.cell(row=row, column=1).value,
+            worksheet.cell(row=row, column=2).value,
+        )
+        for row in range(3, worksheet.max_row + 1)
+    }
+
+    assert rows == {
+        ("Gobierno", "Soles"),
+        ("Empresas", "Dólares"),
+    }

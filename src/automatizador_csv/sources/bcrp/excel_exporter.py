@@ -381,33 +381,19 @@ class BCRPExcelExporter:
         Escribe el dataset aplanado respetando
         la granularidad temporal real de BCRP.
 
-        Diaria:
-            Categoria
-            Fecha
-            año
-            mes
-            día
-            medida
+        La jerarquía se conserva por posición:
 
-        Mensual:
-            Categoria
-            Fecha
-            año
-            mes
-            medida
+        - Categoria;
+        - Producto;
+        - Subproducto;
+        - Nivel 4..10.
 
-        Trimestral:
-            Categoria
-            Fecha
-            año
-            trimestre
-            medida
-
-        Anual:
-            Categoria
-            Fecha
-            año
-            medida
+        Los niveles idénticos en todas las series
+        seleccionadas se promueven al título y se
+        omiten como columnas repetitivas. Los
+        niveles que varían mantienen su nombre
+        jerárquico original; no se renombran por
+        haber promovido un nivel anterior.
         """
 
         flattened = result.flattened
@@ -435,10 +421,38 @@ class BCRPExcelExporter:
                 f"{result.dataset.frequency}"
             )
 
+        promoted_headers = {
+            header
+            for header, _
+            in flattened.promoted_hierarchy
+        }
+
+        visible_hierarchy = [
+            (index, header)
+            for index, header
+            in enumerate(
+                flattened.hierarchy_headers
+            )
+            if header not in promoted_headers
+        ]
+
+        promoted_values = [
+            value
+            for _, value
+            in flattened.promoted_hierarchy
+        ]
+
+        display_title = " - ".join(
+            [
+                flattened.title,
+                *promoted_values,
+            ]
+        )
+
         ws.cell(
             row=1,
             column=1,
-            value=flattened.title,
+            value=display_title,
         )
 
         ws["A1"].font = Font(
@@ -451,41 +465,45 @@ class BCRPExcelExporter:
             )
         )
 
+        hierarchy_headers = [
+            header
+            for _, header
+            in visible_hierarchy
+        ]
+
         if frequency == "diaria":
-            headers = [
-                "Categoria",
+            temporal_headers = [
                 "Fecha",
                 "año",
                 "mes",
                 "día",
-                value_column_name,
             ]
 
         elif frequency == "mensual":
-            headers = [
-                "Categoria",
+            temporal_headers = [
                 "Fecha",
                 "año",
                 "mes",
-                value_column_name,
             ]
 
         elif frequency == "trimestral":
-            headers = [
-                "Categoria",
+            temporal_headers = [
                 "Fecha",
                 "año",
                 "trimestre",
-                value_column_name,
             ]
 
         else:
-            headers = [
-                "Categoria",
+            temporal_headers = [
                 "Fecha",
                 "año",
-                value_column_name,
             ]
+
+        headers = [
+            *hierarchy_headers,
+            *temporal_headers,
+            value_column_name,
+        ]
 
         for (
             column,
@@ -504,9 +522,21 @@ class BCRPExcelExporter:
             flattened.rows,
             key=lambda row: (
                 row.date,
-                row.category.casefold(),
+                tuple(
+                    value.casefold()
+                    for value
+                    in row.hierarchy
+                ),
+                row.series_code.casefold(),
             ),
         )
+
+        date_column = (
+            len(hierarchy_headers)
+            + 1
+        )
+
+        value_column = len(headers)
 
         for (
             row_index,
@@ -515,8 +545,20 @@ class BCRPExcelExporter:
             ordered_rows,
             start=3,
         ):
+            hierarchy_values: list[
+                object
+            ] = [
+                (
+                    row.hierarchy[index]
+                    if len(row.hierarchy) > index
+                    else None
+                )
+                for index, _
+                in visible_hierarchy
+            ]
+
             values: list[object] = [
-                row.category,
+                *hierarchy_values,
                 row.date,
                 row.year,
             ]
@@ -570,15 +612,12 @@ class BCRPExcelExporter:
                     value=value,
                 )
 
-                if column == 2:
+                if column == date_column:
                     cell.number_format = (
                         "yyyy/mm/dd"
                     )
 
-                if (
-                    column
-                    == len(headers)
-                ):
+                if column == value_column:
                     cell.number_format = (
                         "0.###############"
                     )
@@ -605,6 +644,15 @@ class BCRPExcelExporter:
 
         widths = {
             "Categoria": 68,
+            "Producto": 48,
+            "Subproducto": 48,
+            "Nivel 4": 42,
+            "Nivel 5": 42,
+            "Nivel 6": 42,
+            "Nivel 7": 42,
+            "Nivel 8": 42,
+            "Nivel 9": 42,
+            "Nivel 10": 42,
             "Fecha": 15,
             "año": 10,
             "mes": 10,
@@ -634,17 +682,19 @@ class BCRPExcelExporter:
                 )
             )
 
-        for row_cells in ws.iter_rows(
-            min_row=3,
-            min_col=1,
-            max_col=1,
+        for hierarchy_index in range(
+            1,
+            len(hierarchy_headers) + 1,
         ):
-            row_cells[
-                0
-            ].alignment = Alignment(
-                wrap_text=True,
-                vertical="top",
-            )
+            for row_cells in ws.iter_rows(
+                min_row=3,
+                min_col=hierarchy_index,
+                max_col=hierarchy_index,
+            ):
+                row_cells[0].alignment = Alignment(
+                    wrap_text=True,
+                    vertical="top",
+                )
 
     @classmethod
     def _write_metadata(

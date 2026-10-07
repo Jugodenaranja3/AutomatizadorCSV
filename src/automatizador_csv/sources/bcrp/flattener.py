@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from decimal import (
     Decimal,
@@ -92,7 +92,10 @@ class BCRPFlattener:
 
         (
             title,
-            categories,
+            hierarchies,
+            hierarchy_headers,
+            promoted_hierarchy,
+            promoted_category,
         ) = cls._extract_structure(
             api_result,
             dataset_title=(
@@ -149,10 +152,10 @@ class BCRPFlattener:
 
                 if (
                     code
-                    not in categories
+                    not in hierarchies
                 ):
                     raise BCRPParseError(
-                        "No existe categoría "
+                        "No existe jerarquía "
                         f"para {code}."
                     )
 
@@ -184,7 +187,12 @@ class BCRPFlattener:
                 rows.append(
                     BCRPFlattenedRow(
                         category=(
-                            categories[
+                            hierarchies[
+                                code
+                            ][0]
+                        ),
+                        hierarchy=(
+                            hierarchies[
                                 code
                             ]
                         ),
@@ -220,6 +228,15 @@ class BCRPFlattener:
             title=title,
             frequency=(
                 normalized_frequency
+            ),
+            hierarchy_headers=(
+                hierarchy_headers
+            ),
+            promoted_hierarchy=(
+                promoted_hierarchy
+            ),
+            promoted_category=(
+                promoted_category
             ),
             row_count=len(
                 rows
@@ -264,6 +281,21 @@ class BCRPFlattener:
             ),
         )
 
+    MAX_HIERARCHY_LEVELS = 10
+
+    HIERARCHY_HEADERS = (
+        "Categoria",
+        "Producto",
+        "Subproducto",
+        "Nivel 4",
+        "Nivel 5",
+        "Nivel 6",
+        "Nivel 7",
+        "Nivel 8",
+        "Nivel 9",
+        "Nivel 10",
+    )
+
     @classmethod
     def _extract_structure(
         cls,
@@ -274,29 +306,36 @@ class BCRPFlattener:
         ) = None,
     ) -> tuple[
         str,
-        dict[str, str],
+        dict[str, tuple[str, ...]],
+        tuple[str, ...],
+        tuple[tuple[str, str], ...],
+        str | None,
     ]:
         """
-        Detecta:
+        Extrae una jerarquía BCRP desde el
+        nombre oficial de cada serie.
 
-        TITULO COMUN - CATEGORIA A
-        TITULO COMUN - CATEGORIA B
+        Regla DataX:
 
-        y produce:
+        - primer fragmento: título general;
+        - segundo: Categoria;
+        - tercero: Producto;
+        - cuarto: Subproducto;
+        - niveles siguientes: Nivel 4..10.
 
-        titulo:
-            TITULO COMUN
+        Cada nivel posterior al título puede
+        promoverse junto al título cuando TODAS
+        las series seleccionadas tienen
+        exactamente el mismo valor en ese nivel.
+        Basta una diferencia real para conservar
+        ese nivel como columna del aplanado.
 
-        categorias:
-            codigo1 -> CATEGORIA A
-            codigo2 -> CATEGORIA B
+        La redundancia se evalúa por serie, no
+        por cantidad de filas temporales
+        aplanadas.
 
-        Si BCRP no entrega un prefijo común,
-        pero conocemos el título del dataset,
-        se conserva ese título y el nombre
-        real de cada serie pasa a Categoria.
-
-        Nunca inventa nombres.
+        El separador estructural es únicamente
+        ``" - "``.
         """
 
         series_by_code = {
@@ -305,19 +344,10 @@ class BCRPFlattener:
             in api_result.series
         }
 
-        names: dict[
-            str,
-            str,
-        ] = {}
+        names: dict[str, str] = {}
 
-        for code in (
-            api_result.requested_codes
-        ):
-            series = (
-                series_by_code.get(
-                    code
-                )
-            )
+        for code in api_result.requested_codes:
+            series = series_by_code.get(code)
 
             if series is None:
                 raise BCRPParseError(
@@ -332,200 +362,196 @@ class BCRPFlattener:
             if not name:
                 raise BCRPParseError(
                     f"La serie {code} "
-                    "no contiene un "
-                    "nombre válido."
+                    "no contiene un nombre válido."
                 )
 
             names[code] = name
 
-        split_names: dict[
-            str,
-            tuple[str, str],
-        ] = {}
+        clean_dataset_title: str | None = None
 
-        all_have_separator = True
-
-        for code in (
-            api_result.requested_codes
-        ):
-            name = names[
-                code
-            ]
-
-            parts = name.split(
-                " - ",
-                maxsplit=1,
-            )
-
-            if len(parts) != 2:
-                all_have_separator = False
-                break
-
-            title = (
-                parts[0]
-                .strip()
-            )
-
-            category = (
-                parts[1]
-                .strip()
-            )
-
-            if (
-                not title
-                or not category
-            ):
-                all_have_separator = False
-                break
-
-            split_names[
-                code
-            ] = (
-                title,
-                category,
-            )
-
-        if all_have_separator:
-            normalized_titles = {
-                cls._normalize_text(
-                    title
-                )
-                for (
-                    title,
-                    _,
-                ) in (
-                    split_names.values()
-                )
-            }
-
-            if (
-                len(
-                    normalized_titles
-                )
-                == 1
-            ):
-                first_code = (
-                    api_result
-                    .requested_codes[
-                        0
-                    ]
-                )
-
-                title = (
-                    split_names[
-                        first_code
-                    ][0]
-                )
-
-                categories = {
-                    code: category
-                    for (
-                        code,
-                        (
-                            _,
-                            category,
-                        ),
-                    ) in (
-                        split_names
-                        .items()
-                    )
-                }
-
-                return (
-                    title,
-                    categories,
-                )
-
-        if dataset_title:
-            clean_title = " ".join(
+        if dataset_title is not None:
+            clean_dataset_title = " ".join(
                 dataset_title.split()
             ).strip()
 
-            if not clean_title:
+            if not clean_dataset_title:
                 raise BCRPParseError(
                     "El título del dataset "
                     "está vacío."
                 )
 
+        hierarchies: dict[
+            str,
+            tuple[str, ...],
+        ] = {}
+
+        title: str | None = None
+
+        # Si conocemos el título oficial del dataset,
+        # tiene prioridad para evitar interpretar un
+        # guion interno del título como una subdivisión.
+        if clean_dataset_title is not None:
+            title = clean_dataset_title
             normalized_title = (
                 cls._normalize_text(
-                    clean_title
+                    clean_dataset_title
                 )
             )
 
-            categories: dict[
+            for code in api_result.requested_codes:
+                name = names[code]
+                normalized_name = (
+                    cls._normalize_text(name)
+                )
+                expected_prefix = (
+                    normalized_title + " - "
+                )
+
+                if normalized_name.startswith(
+                    expected_prefix
+                ):
+                    separator_index = name.find(
+                        " - "
+                    )
+                    remainder = name[
+                        separator_index + 3:
+                    ].strip()
+                else:
+                    remainder = name
+
+                parts = tuple(
+                    part.strip()
+                    for part in remainder.split(
+                        " - "
+                    )
+                    if part.strip()
+                )
+
+                if not parts:
+                    raise BCRPParseError(
+                        "No fue posible obtener "
+                        "la categoría de la serie "
+                        f"{code}."
+                    )
+
+                hierarchies[code] = parts
+
+        else:
+            split_names: dict[
                 str,
-                str,
+                tuple[str, ...],
             ] = {}
 
-            for code in (
-                api_result
-                .requested_codes
-            ):
-                name = names[
-                    code
-                ]
-
-                normalized_name = (
-                    cls._normalize_text(
-                        name
+            for code in api_result.requested_codes:
+                parts = tuple(
+                    part.strip()
+                    for part in names[code].split(
+                        " - "
                     )
+                    if part.strip()
                 )
 
-                expected_prefix = (
-                    normalized_title
-                    + " - "
+                if len(parts) < 2:
+                    raise BCRPParseError(
+                        "Las series no comparten "
+                        "un único título común y "
+                        "no se proporcionó el título "
+                        "del dataset. "
+                        "El aplanado automático se "
+                        "detiene para evitar una "
+                        "interpretación incorrecta."
+                    )
+
+                split_names[code] = parts
+
+            normalized_titles = {
+                cls._normalize_text(parts[0])
+                for parts in split_names.values()
+            }
+
+            if len(normalized_titles) != 1:
+                raise BCRPParseError(
+                    "Las series no comparten "
+                    "un único título común y "
+                    "no se proporcionó el título "
+                    "del dataset. "
+                    "El aplanado automático se "
+                    "detiene para evitar una "
+                    "interpretación incorrecta."
                 )
 
-                if (
-                    normalized_name
-                    .startswith(
-                        expected_prefix
-                    )
-                ):
-                    separator_index = (
-                        name.find(
-                            " - "
-                        )
-                    )
+            first_code = api_result.requested_codes[0]
+            title = split_names[first_code][0]
 
-                    if (
-                        separator_index
-                        != -1
-                    ):
-                        categories[
-                            code
-                        ] = (
-                            name[
-                                separator_index
-                                + 3:
-                            ]
-                            .strip()
-                        )
+            for code, parts in split_names.items():
+                hierarchies[code] = parts[1:]
 
-                    else:
-                        categories[
-                            code
-                        ] = name
+        assert title is not None
 
-                else:
-                    categories[
-                        code
-                    ] = name
+        max_depth = max(
+            len(parts)
+            for parts in hierarchies.values()
+        )
 
-            return (
-                clean_title,
-                categories,
+        if max_depth > cls.MAX_HIERARCHY_LEVELS:
+            raise BCRPParseError(
+                "La jerarquía de la serie supera "
+                f"el máximo de {cls.MAX_HIERARCHY_LEVELS} "
+                "subdivisiones soportadas."
             )
 
-        raise BCRPParseError(
-            "Las series no comparten "
-            "un único título común y "
-            "no se proporcionó el título "
-            "del dataset. "
-            "El aplanado automático se "
-            "detiene para evitar una "
-            "interpretación incorrecta."
+        hierarchy_headers = (
+            cls.HIERARCHY_HEADERS[:max_depth]
+        )
+
+        # Cada nivel se evalúa de forma independiente.
+        # Un nivel solo se promueve cuando TODAS las
+        # series seleccionadas lo contienen y su valor
+        # normalizado es exactamente el mismo.
+        first_code = api_result.requested_codes[0]
+        promoted_hierarchy: list[tuple[str, str]] = []
+
+        for index, header in enumerate(
+            hierarchy_headers
+        ):
+            if not all(
+                len(parts) > index
+                for parts in hierarchies.values()
+            ):
+                continue
+
+            normalized_values = {
+                cls._normalize_text(parts[index])
+                for parts in hierarchies.values()
+            }
+
+            if len(normalized_values) != 1:
+                continue
+
+            promoted_hierarchy.append(
+                (
+                    header,
+                    hierarchies[first_code][index],
+                )
+            )
+
+        promoted_category: str | None = None
+
+        if (
+            promoted_hierarchy
+            and promoted_hierarchy[0][0]
+            == "Categoria"
+        ):
+            promoted_category = (
+                promoted_hierarchy[0][1]
+            )
+
+        return (
+            title,
+            hierarchies,
+            hierarchy_headers,
+            tuple(promoted_hierarchy),
+            promoted_category,
         )
 
     @staticmethod

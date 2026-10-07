@@ -1,4 +1,4 @@
-﻿from datetime import date
+from datetime import date
 from decimal import Decimal
 
 from automatizador_csv.sources.bcrp.flattener import (
@@ -343,3 +343,261 @@ def test_flattens_quarterly_period_to_quarter_end():
             "9.52381805636441"
         )
     )
+
+def build_multilevel_result():
+    return BCRPApiResult(
+        requested_codes=[
+            "SERIE_1",
+            "SERIE_2",
+        ],
+        batch_count=1,
+        series_count=2,
+        period_count=1,
+        series=[
+            BCRPApiSeries(
+                code="SERIE_1",
+                name=(
+                    "Tasas de interés - Bonos - "
+                    "Gobierno - Soles"
+                ),
+                decimals=2,
+            ),
+            BCRPApiSeries(
+                code="SERIE_2",
+                name=(
+                    "Tasas de interés - Bonos - "
+                    "Gobierno - Dólares"
+                ),
+                decimals=2,
+            ),
+        ],
+        periods=[
+            BCRPApiPeriod(
+                period="Ene.2026",
+                values={
+                    "SERIE_1": "1.1",
+                    "SERIE_2": "2.2",
+                },
+            ),
+        ],
+    )
+
+
+def test_supports_category_product_and_subproduct():
+    result = BCRPFlattener.flatten(
+        build_multilevel_result(),
+        frequency="mensual",
+        dataset_title="Tasas de interés",
+    )
+
+    assert result.title == "Tasas de interés"
+    assert result.hierarchy_headers == (
+        "Categoria",
+        "Producto",
+        "Subproducto",
+    )
+    assert result.promoted_hierarchy == (
+        ("Categoria", "Bonos"),
+        ("Producto", "Gobierno"),
+    )
+    assert result.promoted_category == "Bonos"
+    assert result.rows[0].hierarchy == (
+        "Bonos",
+        "Gobierno",
+        "Soles",
+    )
+    assert result.rows[1].hierarchy == (
+        "Bonos",
+        "Gobierno",
+        "Dólares",
+    )
+    # Compatibilidad: category conserva el
+    # primer nivel real aunque luego Excel lo
+    # promueva por redundancia.
+    assert result.rows[0].category == "Bonos"
+
+
+def test_keeps_category_when_any_series_varies():
+    source = build_multilevel_result()
+    source.series[1].name = (
+        "Tasas de interés - Monedas - "
+        "Gobierno - Dólares"
+    )
+
+    result = BCRPFlattener.flatten(
+        source,
+        frequency="mensual",
+        dataset_title="Tasas de interés",
+    )
+
+    assert result.promoted_category is None
+    assert result.promoted_hierarchy == (
+        ("Producto", "Gobierno"),
+    )
+    assert result.rows[0].hierarchy[0] == "Bonos"
+    assert result.rows[1].hierarchy[0] == "Monedas"
+
+
+def test_redundancy_is_evaluated_by_series_not_period_rows():
+    source = build_multilevel_result()
+    source.periods = [
+        BCRPApiPeriod(
+            period=f"{month}.2026",
+            values={
+                "SERIE_1": "1",
+                "SERIE_2": "2",
+            },
+        )
+        for month in (
+            "Ene",
+            "Feb",
+            "Mar",
+            "Abr",
+        )
+    ]
+    source.period_count = 4
+
+    result = BCRPFlattener.flatten(
+        source,
+        frequency="mensual",
+        dataset_title="Tasas de interés",
+    )
+
+    # Hay 8 filas aplanadas, pero la categoría
+    # se decide usando las 2 series.
+    assert result.row_count == 8
+    assert result.promoted_hierarchy == (
+        ("Categoria", "Bonos"),
+        ("Producto", "Gobierno"),
+    )
+    assert result.promoted_category == "Bonos"
+
+
+def test_keeps_each_level_that_varies():
+    source = build_multilevel_result()
+    source.series[1].name = (
+        "Tasas de interés - Bonos - "
+        "Empresas - Dólares"
+    )
+
+    result = BCRPFlattener.flatten(
+        source,
+        frequency="mensual",
+        dataset_title="Tasas de interés",
+    )
+
+    assert result.promoted_hierarchy == (
+        ("Categoria", "Bonos"),
+    )
+    assert result.rows[0].hierarchy == (
+        "Bonos",
+        "Gobierno",
+        "Soles",
+    )
+    assert result.rows[1].hierarchy == (
+        "Bonos",
+        "Empresas",
+        "Dólares",
+    )
+
+
+def test_supports_ten_hierarchy_levels():
+    levels = [
+        "Categoria",
+        "Producto",
+        "Subproducto",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9",
+        "L10",
+    ]
+
+    source = BCRPApiResult(
+        requested_codes=["SERIE_10"],
+        batch_count=1,
+        series_count=1,
+        period_count=1,
+        series=[
+            BCRPApiSeries(
+                code="SERIE_10",
+                name=(
+                    "Titulo - "
+                    + " - ".join(levels)
+                ),
+            ),
+        ],
+        periods=[
+            BCRPApiPeriod(
+                period="2026",
+                values={
+                    "SERIE_10": "1",
+                },
+            ),
+        ],
+    )
+
+    result = BCRPFlattener.flatten(
+        source,
+        frequency="anual",
+        dataset_title="Titulo",
+    )
+
+    assert len(result.rows[0].hierarchy) == 10
+    assert result.hierarchy_headers == (
+        "Categoria",
+        "Producto",
+        "Subproducto",
+        "Nivel 4",
+        "Nivel 5",
+        "Nivel 6",
+        "Nivel 7",
+        "Nivel 8",
+        "Nivel 9",
+        "Nivel 10",
+    )
+
+
+def test_rejects_more_than_ten_hierarchy_levels():
+    import pytest
+    from automatizador_csv.sources.bcrp.exceptions import (
+        BCRPParseError,
+    )
+
+    levels = [f"L{index}" for index in range(1, 12)]
+
+    source = BCRPApiResult(
+        requested_codes=["SERIE_11"],
+        batch_count=1,
+        series_count=1,
+        period_count=1,
+        series=[
+            BCRPApiSeries(
+                code="SERIE_11",
+                name=(
+                    "Titulo - "
+                    + " - ".join(levels)
+                ),
+            ),
+        ],
+        periods=[
+            BCRPApiPeriod(
+                period="2026",
+                values={
+                    "SERIE_11": "1",
+                },
+            ),
+        ],
+    )
+
+    with pytest.raises(
+        BCRPParseError,
+        match="máximo de 10",
+    ):
+        BCRPFlattener.flatten(
+            source,
+            frequency="anual",
+            dataset_title="Titulo",
+        )
