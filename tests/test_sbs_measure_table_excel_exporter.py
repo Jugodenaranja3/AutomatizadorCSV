@@ -198,6 +198,12 @@ def make_result(
         resources=[
             resource
         ],
+        navigation_path=(
+            "Información por Tipo de Institución Financiera",
+            "Banca Múltiple",
+            "Créditos Directos por Sector Económico",
+            "B-2311",
+        ),
     )
 
     flattened = (
@@ -541,6 +547,19 @@ def test_metadata_preserves_family_and_counts(
             "Código reporte",
         )
         == "B-2311"
+    )
+
+    assert (
+        find_value(
+            ws,
+            "Ruta de origen",
+        )
+        == (
+            "Información por Tipo de Institución Financiera"
+            " >> Banca Múltiple"
+            " >> Créditos Directos por Sector Económico"
+            " >> B-2311"
+        )
     )
 
     assert (

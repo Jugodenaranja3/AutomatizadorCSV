@@ -637,6 +637,16 @@ class SBSExcelExporter:
                 flattened.frequency,
             ),
             (
+                "Ruta de origen",
+                (
+                    " >> ".join(
+                        discovery.navigation_path
+                    )
+                    if discovery.navigation_path
+                    else "No disponible"
+                ),
+            ),
+            (
                 "URL origen",
                 flattened.source_url,
             ),

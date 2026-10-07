@@ -154,6 +154,15 @@ def make_result(
         resources=[
             resource
         ],
+        navigation_path=(
+            "Información por Tipo de Institución Financiera",
+            "Cajas Municipales",
+            (
+                "Créditos a Actividades Empresariales "
+                "por Sector Económico"
+            ),
+            "C-1216",
+        ),
     )
 
     flattened = SBSFlattener.flatten(
@@ -504,6 +513,20 @@ def test_metadata_preserves_source_and_temporal_semantics(
             "Código reporte",
         )
         == "C-1216"
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Ruta de origen",
+        )
+        == (
+            "Información por Tipo de Institución Financiera"
+            " >> Cajas Municipales"
+            " >> Créditos a Actividades Empresariales "
+            "por Sector Económico"
+            " >> C-1216"
+        )
     )
 
     assert (

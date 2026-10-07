@@ -127,6 +127,8 @@ class SBSDiscoveryResult:
         SBSPeriodResource
     ]
 
+    navigation_path: tuple[str, ...] = ()
+
     @property
     def resource_count(self) -> int:
         return len(

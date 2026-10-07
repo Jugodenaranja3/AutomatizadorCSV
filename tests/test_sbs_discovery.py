@@ -173,3 +173,81 @@ def test_fails_if_page_has_no_matching_xls():
                 ),
             )
         )
+
+
+def test_extracts_official_institution_pages():
+    modern_html = """
+    <html>
+        <body>
+            <h3>
+                Información por Tipo de Institución Financiera
+            </h3>
+
+            <h4>
+                Banca Múltiple
+            </h4>
+
+            <a href="EstadisticaBoletinEstadistico.aspx?p=1">
+                Ir a la pagina
+            </a>
+
+            <h4>
+                Cajas Municipales
+            </h4>
+
+            <a href="EstadisticaBoletinEstadistico.aspx?p=3">
+                Ir a la pagina
+            </a>
+        </body>
+    </html>
+    """
+
+    pages = (
+        SBSResourceDiscovery
+        ._extract_institution_pages(
+            source_url=(
+                "https://www.sbs.gob.pe/"
+                "app/stats_net/stats/"
+                "EstadisticaSistemaFinanciero.aspx"
+            ),
+            html=modern_html,
+        )
+    )
+
+    assert pages == [
+        (
+            "Banca Múltiple",
+            (
+                "https://www.sbs.gob.pe/"
+                "app/stats_net/stats/"
+                "EstadisticaBoletinEstadistico.aspx?p=1"
+            ),
+        ),
+        (
+            "Cajas Municipales",
+            (
+                "https://www.sbs.gob.pe/"
+                "app/stats_net/stats/"
+                "EstadisticaBoletinEstadistico.aspx?p=3"
+            ),
+        ),
+    ]
+
+def test_modern_system_index_is_primary_navigation_source():
+    assert (
+        SBSResourceDiscovery.SYSTEM_INDEX_URL
+        == (
+            "https://www.sbs.gob.pe/"
+            "app/stats_net/stats/"
+            "EstadisticaSistemaFinanciero.aspx"
+        )
+    )
+
+    assert (
+        SBSResourceDiscovery.SYSTEM_INDEX_FALLBACK_URL
+        == (
+            "https://www.sbs.gob.pe/"
+            "app/stats/"
+            "EstadisticaSistemaFinanciero.asp"
+        )
+    )

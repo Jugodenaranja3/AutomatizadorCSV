@@ -772,6 +772,16 @@ class SBSMeasureTableExcelExporter:
                 flattened.frequency,
             ),
             (
+                "Ruta de origen",
+                (
+                    " >> ".join(
+                        discovery.navigation_path
+                    )
+                    if discovery.navigation_path
+                    else "No disponible"
+                ),
+            ),
+            (
                 "Familia estructural",
                 "measure_table",
             ),
