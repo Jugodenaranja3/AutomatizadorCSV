@@ -619,7 +619,10 @@ class SBSExcelExporter:
         general = [
             (
                 "Fuente",
-                flattened.source,
+                (
+                    "Superintendencia de Banca, "
+                    "Seguros y AFP (SBS)"
+                ),
             ),
             (
                 "Código reporte",

@@ -75,10 +75,10 @@ def make_result(
                 "SERIE_M"
             ),
             "page_start": (
-                "Ene-2024"
+                "Ene-2000"
             ),
             "page_end": (
-                "Feb-2024"
+                "Dic-2025"
             ),
             "api_start": (
                 "2024-1"
@@ -723,4 +723,63 @@ def test_validation_sheet_reports_global_ok(
             "ESTADO GLOBAL",
         )
         == "OK"
+    )
+
+def test_metadata_records_full_source_and_available_range(
+    tmp_path,
+):
+    _, workbook = (
+        export_result(
+            tmp_path,
+            "mensual",
+        )
+    )
+
+    worksheet = (
+        workbook[
+            "METADATOS"
+        ]
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Fuente",
+        )
+        == (
+            "Banco Central de Reserva "
+            "del Perú (BCRP)"
+        )
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Inicio disponible",
+        )
+        == "2000-1"
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Fin disponible",
+        )
+        == "2025-12"
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Periodo API inicial",
+        )
+        == "2024-1"
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Periodo API final",
+        )
+        == "2024-2"
     )

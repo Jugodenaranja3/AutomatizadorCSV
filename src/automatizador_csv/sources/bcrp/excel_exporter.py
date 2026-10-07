@@ -19,6 +19,7 @@ from openpyxl.utils import (
 )
 
 from .pipeline import (
+    BCRPPipeline,
     BCRPPipelineResult,
 )
 from .time_normalizer import (
@@ -653,6 +654,16 @@ class BCRPExcelExporter:
     ) -> None:
         dataset = result.dataset
 
+        (
+            available_start,
+            available_end,
+        ) = (
+            BCRPPipeline
+            .resolve_full_range(
+                dataset
+            )
+        )
+
         frequency = (
             dataset.frequency
             .strip()
@@ -688,7 +699,10 @@ class BCRPExcelExporter:
         general = [
             (
                 "Fuente",
-                dataset.source,
+                (
+                    "Banco Central de Reserva "
+                    "del Perú (BCRP)"
+                ),
             ),
             (
                 "Nombre dataset",
@@ -701,6 +715,14 @@ class BCRPExcelExporter:
             (
                 "URL origen",
                 dataset.source_url,
+            ),
+                        (
+                "Inicio disponible",
+                available_start,
+            ),
+            (
+                "Fin disponible",
+                available_end,
             ),
             (
                 "Periodo API inicial",

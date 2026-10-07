@@ -529,7 +529,10 @@ def test_metadata_preserves_family_and_counts(
             ws,
             "Fuente",
         )
-        == "SBS"
+== (
+    "Superintendencia de Banca, "
+    "Seguros y AFP (SBS)"
+)
     )
 
     assert (

@@ -492,7 +492,10 @@ def test_metadata_preserves_source_and_temporal_semantics(
             worksheet,
             "Fuente",
         )
-        == "SBS"
+        == (
+            "Superintendencia de Banca, "
+            "Seguros y AFP (SBS)"
+        )
     )
 
     assert (
@@ -501,6 +504,22 @@ def test_metadata_preserves_source_and_temporal_semantics(
             "Código reporte",
         )
         == "C-1216"
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Inicio disponible",
+        )
+        == "2026-01"
+    )
+
+    assert (
+        find_metadata_value(
+            worksheet,
+            "Fin disponible",
+        )
+        == "2026-01"
     )
 
     assert (
